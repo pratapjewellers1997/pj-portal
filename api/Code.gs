@@ -41,6 +41,10 @@
  *   (Step 15, Command.gs: Admin/Owner only — org-wide task health)
  *   pcDashboard {session, from, to} -> {ok, range, summary, tasks, people}
  *   (Step 16, PC.gs: PC/Admin/Owner only — open FMS/checklist follow-ups)
+ *   createTicket / getTickets / getTicket / updateTicket / assignTicket /
+ *   resolveTicket / closeTicket (Step 17, Tickets.gs: the Sheets-based ticket
+ *   system that replaces chat — see Tickets.gs's header for the role rules
+ *   and the 30-day auto-archive)
  */
 
 function doGet() {
@@ -83,6 +87,13 @@ function doPost(e) {
       case 'updatePersonActive': result = actionUpdatePersonActive_(req); break;
       case 'command':      result = actionCommand_(req); break;
       case 'pcDashboard':  result = actionPcDashboard_(req); break;
+      case 'createTicket':  result = actionCreateTicket_(req); break;
+      case 'getTickets':    result = actionGetTickets_(req); break;
+      case 'getTicket':     result = actionGetTicket_(req); break;
+      case 'updateTicket':  result = actionUpdateTicket_(req); break;
+      case 'assignTicket':  result = actionAssignTicket_(req); break;
+      case 'resolveTicket': result = actionResolveTicket_(req); break;
+      case 'closeTicket':   result = actionCloseTicket_(req); break;
       default:      throw apiError_('unknown_action');
     }
     var out = json_(result);

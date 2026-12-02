@@ -52,6 +52,9 @@ function signOut() {
   import('./attendance.js').then((m) => m.resetAttendance()).catch(() => {});
   import('./scores.js').then((m) => m.resetScores()).catch(() => {});
   import('./board.js').then((m) => m.resetBoard()).catch(() => {});
+  import('./command.js').then((m) => m.resetCommand()).catch(() => {});
+  import('./pc.js').then((m) => m.resetPc()).catch(() => {});
+  import('./tickets.js').then((m) => m.resetTickets()).catch(() => {});
 
   renderSignIn();
 }

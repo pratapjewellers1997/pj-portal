@@ -19,6 +19,7 @@ const lazy = {
   accesscontrol: () => import('./accesscontrol.js'),
   command:    () => import('./command.js'),
   pc:         () => import('./pc.js'),
+  tickets:    () => import('./tickets.js'),
 };
 
 /** Load a page module and call its render function, showing a skeleton while it loads */
@@ -75,6 +76,7 @@ export function renderPortal(root, data, { onSignOut, session }) {
         h('div', {}, h('div', { class: 'top-name' }, 'Pratap Jewellers'), h('div', { class: 'top-sub' }, 'Staff portal'))),
       h('div', { class: 'top-user' },
         h('a', { href: '#search', class: 'top-search', 'aria-label': 'Search everything', title: 'Search' }, '🔍'),
+        allowed.has('tickets') ? h('a', { href: '#tickets', class: 'top-search', 'aria-label': 'Raise a ticket', title: 'Tickets' }, '🎫') : null,
         h('span', { class: `role role-${user.role.toLowerCase()}` }, user.role),
         h('button', { class: 'link-btn', type: 'button', onclick: onSignOut }, 'Sign out'))),
     tabs,
@@ -118,6 +120,12 @@ export function renderPortal(root, data, { onSignOut, session }) {
     if (id === 'pc' && ctx.allowed.has('pc')) {
       drawTabs('pc');
       lazyRender(view, 'pc', 'renderPc', [ctx]);
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (id === 'tickets' && ctx.allowed.has('tickets')) {
+      drawTabs('');
+      lazyRender(view, 'tickets', 'renderTickets', [ctx, decodeURIComponent(param || '')]);
       window.scrollTo(0, 0);
       return;
     }
