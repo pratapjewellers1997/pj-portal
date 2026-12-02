@@ -4,6 +4,7 @@ import { loadWork, ymd, skeletonToday, skeletonWork } from './workdata.js';
 import { karigarLine } from './karigar.js';
 import { checklistLine } from './checklists.js';
 import { noticeBoard, kudosWall } from './social.js';
+import { ticketsButton } from './tickets.js';
 
 // Lazy-loaded page modules — only fetched when navigated to
 const lazy = {
@@ -76,7 +77,7 @@ export function renderPortal(root, data, { onSignOut, session }) {
         h('div', {}, h('div', { class: 'top-name' }, 'Pratap Jewellers'), h('div', { class: 'top-sub' }, 'Staff portal'))),
       h('div', { class: 'top-user' },
         h('a', { href: '#search', class: 'top-search', 'aria-label': 'Search everything', title: 'Search' }, '🔍'),
-        allowed.has('tickets') ? h('a', { href: '#tickets', class: 'top-search', 'aria-label': 'Raise a ticket', title: 'Tickets' }, '🎫') : null,
+        allowed.has('tickets') ? ticketsButton(ctx) : null,
         h('span', { class: `role role-${user.role.toLowerCase()}` }, user.role),
         h('button', { class: 'link-btn', type: 'button', onclick: onSignOut }, 'Sign out'))),
     tabs,

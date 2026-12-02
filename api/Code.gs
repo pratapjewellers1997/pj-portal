@@ -94,6 +94,8 @@ function doPost(e) {
       case 'assignTicket':  result = actionAssignTicket_(req); break;
       case 'resolveTicket': result = actionResolveTicket_(req); break;
       case 'closeTicket':   result = actionCloseTicket_(req); break;
+      case 'unreadTickets':   result = actionUnreadTickets_(req); break;
+      case 'markTicketsSeen': result = actionMarkTicketsSeen_(req); break;
       default:      throw apiError_('unknown_action');
     }
     var out = json_(result);

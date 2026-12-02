@@ -24,6 +24,20 @@ const state = { status: 'all', priority: 'all', assignedTo: '', department: '', 
 
 export function resetTickets() { memo = null; Object.assign(state, { status: 'all', priority: 'all', assignedTo: '', department: '', q: '', showNew: false }); }
 
+/* ---------- Header button with unread badge (Phase 3C) ---------- */
+
+export function ticketsButton(ctx) {
+  const badge = h('span', { class: 'tix-badge', hidden: true });
+  const btn = h('a', { href: '#tickets', class: 'top-search top-tix', 'aria-label': 'Tickets', title: 'Tickets' }, '\u{1F3AB}', badge);
+  callApi('unreadTickets', { session: ctx.session }).then((d) => {
+    if (!d.unread) return;
+    badge.hidden = false;
+    badge.textContent = d.unread > 9 ? '9+' : String(d.unread);
+    btn.setAttribute('aria-label', `Tickets, ${d.unread} unread`);
+  }).catch(() => {});
+  return btn;
+}
+
 function fetchTickets(ctx, force) {
   if (!force && memo && Date.now() - memo.ts < MEMO_TTL) return memo.p;
   const p = callApi('getTickets', { session: ctx.session }).catch((e) => { memo = null; throw e; });
@@ -32,6 +46,7 @@ function fetchTickets(ctx, force) {
 }
 
 export function renderTickets(root, ctx, ticketId) {
+  callApi('markTicketsSeen', { session: ctx.session }).catch(() => {}); // clears the header badge
   if (ticketId) { renderDetail(root, ctx, ticketId); return; }
   const body = h('div', { class: 'page-body' }, loadingBox('Loading tickets…'));
   root.replaceChildren(

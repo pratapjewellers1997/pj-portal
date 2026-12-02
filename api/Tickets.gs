@@ -31,6 +31,15 @@
  *   assignTicket {session, id, assignedTo}
  *   resolveTicket {session, id, resolutionNotes}
  *   closeTicket  {session, id}
+ *
+ * Unread badge (Phase 3C, no push notifications — just a count while the
+ * person is on the portal): "Portal Ticket Reads" holds one row per person,
+ * their own last-seen timestamp (simpler than Messages.gs's per-message
+ * read receipts, which don't fit a list of tickets that keep changing
+ * status — one high-water mark per person is enough for a badge count).
+ * It's bumped to "now" every time #tickets is opened.
+ *   unreadTickets    {session} -> {ok, unread}
+ *   markTicketsSeen  {session} -> {ok}
  */
 
 var TICKETS_TAB = 'Portal Tickets';
@@ -167,6 +176,53 @@ function actionCloseTicket_(req) {
     sh.getRange(row, 11).setValue(now);
     if (!t.resolvedAt) sh.getRange(row, 12).setValue(now); // closed without a formal resolve — starts the archive clock too
     return { ok: true };
+  });
+}
+
+/* ================= Unread badge (Phase 3C) ================= */
+
+var TICKET_READS_TAB = 'Portal Ticket Reads';
+function ticketReadsHeaders_() { HEADERS[TICKET_READS_TAB] = ['Email', 'Last Seen At']; }
+
+/** unreadTickets {session} -> count of this person's visible tickets updated since their last visit. */
+function actionUnreadTickets_(req) {
+  var user = findPerson_(readSession_(req.session));
+  var canManage = TICKET_ADMIN_ROLES.indexOf(user.role) > -1;
+  var lastSeen = Math.max.apply(null, [0].concat(user.emails.map(getTicketsLastSeen_)));
+  var n = loadTickets_(false).filter(function (t) {
+    return (canManage || user.emails.indexOf(t.createdBy) > -1 || user.emails.indexOf(t.assignedTo) > -1) && t.updatedAt > lastSeen;
+  }).length;
+  return { ok: true, unread: n };
+}
+
+/** markTicketsSeen {session}: called when #tickets opens. */
+function actionMarkTicketsSeen_(req) {
+  var user = findPerson_(readSession_(req.session));
+  setTicketsLastSeen_(user.email);
+  return { ok: true };
+}
+
+function getTicketsLastSeen_(email) {
+  ticketReadsHeaders_();
+  var sh = sheetOf_(TICKET_READS_TAB);
+  if (sh.getLastRow() < 2) return 0;
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues();
+  for (var i = 0; i < rows.length; i++) if (normaliseEmail_(rows[i][0]) === email) return toMs_(rows[i][1]) || 0;
+  return 0;
+}
+
+function setTicketsLastSeen_(email) {
+  return withLock_(function () {
+    ticketReadsHeaders_();
+    var sh = sheetOf_(TICKET_READS_TAB);
+    var now = new Date();
+    if (sh.getLastRow() > 1) {
+      var ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+      for (var i = 0; i < ids.length; i++) {
+        if (normaliseEmail_(ids[i][0]) === email) { sh.getRange(i + 2, 2).setValue(now); return; }
+      }
+    }
+    sh.appendRow([email, now]);
   });
 }
 

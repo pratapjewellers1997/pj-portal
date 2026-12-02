@@ -692,3 +692,8 @@ table.scores td.sc { text-align: center; min-width: 70px; }
 
 /* ---------- Command center (Phase 1B) ---------- */
 .num-red { color: var(--red); }
+
+/* ---------- Tickets (Phase 3B/3C) ---------- */
+.top-tix { position: relative; }
+.tix-badge { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--red); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+.tix-badge[hidden] { display: none; }
