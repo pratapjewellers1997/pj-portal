@@ -29,6 +29,8 @@
  *   Registry's "Portal Access" tab, and Role/Active edits to the People tab)
  *   command {session, from, to} -> {ok, range, staff, groups, totals}
  *   (Step 15, Command.gs: Admin/Owner only — org-wide task health)
+ *   pcDashboard {session, from, to} -> {ok, range, summary, tasks, people}
+ *   (Step 16, PC.gs: PC/Admin/Owner only — open FMS/checklist follow-ups)
  */
 
 function doGet() {
@@ -79,6 +81,7 @@ function doPost(e) {
       case 'updatePersonRole':   result = actionUpdatePersonRole_(req); break;
       case 'updatePersonActive': result = actionUpdatePersonActive_(req); break;
       case 'command':      result = actionCommand_(req); break;
+      case 'pcDashboard':  result = actionPcDashboard_(req); break;
       default:      throw apiError_('unknown_action');
     }
     var out = json_(result);

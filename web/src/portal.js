@@ -21,6 +21,7 @@ const lazy = {
   chatadmin:  () => import('./chatadmin.js'),
   accesscontrol: () => import('./accesscontrol.js'),
   command:    () => import('./command.js'),
+  pc:         () => import('./pc.js'),
 };
 
 /** Load a page module and call its render function, showing a skeleton while it loads */
@@ -59,6 +60,7 @@ const PAGES = [
   { id: 'attendance', label: 'Attendance' },
   { id: 'accesscontrol', label: 'Access' },
   { id: 'command', label: 'Command' },
+  { id: 'pc', label: 'PC' },
 ];
 
 export function renderPortal(root, data, { onSignOut, session }) {
@@ -120,6 +122,12 @@ export function renderPortal(root, data, { onSignOut, session }) {
     if (id === 'command' && ctx.allowed.has('command')) {
       drawTabs('command');
       lazyRender(view, 'command', 'renderCommand', [ctx]);
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (id === 'pc' && ctx.allowed.has('pc')) {
+      drawTabs('pc');
+      lazyRender(view, 'pc', 'renderPc', [ctx]);
       window.scrollTo(0, 0);
       return;
     }

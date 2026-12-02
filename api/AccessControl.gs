@@ -40,6 +40,7 @@ var DEFAULT_ACCESS = [
   { id: 'chatadmin',     label: 'Chat admin',    roles: ['Admin', 'Owner', 'Manager'] },
   { id: 'accesscontrol', label: 'Access control', roles: ['Admin', 'Owner'] },
   { id: 'command',       label: 'Command center', roles: ['Admin', 'Owner'] },
+  { id: 'pc',            label: 'PC dashboard',  roles: ['PC', 'Admin', 'Owner'] },
 ];
 
 function accessHeaders_() { HEADERS[ACCESS_TAB] = ['Page ID', 'Label'].concat(PORTAL_ROLES); }
