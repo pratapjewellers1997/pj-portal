@@ -55,6 +55,7 @@ function signOut() {
   import('./command.js').then((m) => m.resetCommand()).catch(() => {});
   import('./pc.js').then((m) => m.resetPc()).catch(() => {});
   import('./tickets.js').then((m) => m.resetTickets()).catch(() => {});
+  import('./crm.js').then((m) => m.resetCrm()).catch(() => {});
 
   renderSignIn();
 }

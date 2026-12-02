@@ -45,6 +45,9 @@
  *   resolveTicket / closeTicket (Step 17, Tickets.gs: the Sheets-based ticket
  *   system that replaces chat — see Tickets.gs's header for the role rules
  *   and the 30-day auto-archive)
+ *   createLead / getLeads / getLead / updateLead / addLeadActivity
+ *   (Step 18, CRM.gs: CRM/Admin/Owner only — lead list, pipeline, manual
+ *   activity log; Google Reviews/WATI/Runo are frontend placeholders only)
  */
 
 function doGet() {
@@ -96,6 +99,11 @@ function doPost(e) {
       case 'closeTicket':   result = actionCloseTicket_(req); break;
       case 'unreadTickets':   result = actionUnreadTickets_(req); break;
       case 'markTicketsSeen': result = actionMarkTicketsSeen_(req); break;
+      case 'createLead':      result = actionCreateLead_(req); break;
+      case 'getLeads':        result = actionGetLeads_(req); break;
+      case 'getLead':         result = actionGetLead_(req); break;
+      case 'updateLead':      result = actionUpdateLead_(req); break;
+      case 'addLeadActivity': result = actionAddLeadActivity_(req); break;
       default:      throw apiError_('unknown_action');
     }
     var out = json_(result);

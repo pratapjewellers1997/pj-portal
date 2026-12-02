@@ -21,6 +21,7 @@ const lazy = {
   command:    () => import('./command.js'),
   pc:         () => import('./pc.js'),
   tickets:    () => import('./tickets.js'),
+  crm:        () => import('./crm.js'),
 };
 
 /** Load a page module and call its render function, showing a skeleton while it loads */
@@ -60,6 +61,7 @@ const PAGES = [
   { id: 'accesscontrol', label: 'Access' },
   { id: 'command', label: 'Command' },
   { id: 'pc', label: 'PC' },
+  { id: 'crm', label: 'CRM' },
 ];
 
 export function renderPortal(root, data, { onSignOut, session }) {
@@ -127,6 +129,12 @@ export function renderPortal(root, data, { onSignOut, session }) {
     if (id === 'tickets' && ctx.allowed.has('tickets')) {
       drawTabs('');
       lazyRender(view, 'tickets', 'renderTickets', [ctx, decodeURIComponent(param || '')]);
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (id === 'crm' && ctx.allowed.has('crm')) {
+      drawTabs('crm');
+      lazyRender(view, 'crm', 'renderCrm', [ctx, decodeURIComponent(param || '')]);
       window.scrollTo(0, 0);
       return;
     }

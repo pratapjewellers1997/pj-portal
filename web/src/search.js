@@ -22,6 +22,7 @@ const PAGE_LIST = [
   { id: 'vendors', label: 'Vendor scorecard', desc: 'On-time delivery, delays and quality by vendor', words: 'vendor vendors supplier suppliers scorecard rating stars delivery delay quality' },
   { id: 'checklists', label: 'Staff checklists', desc: 'Leaving staff and new joiner checklists', words: 'leaving left resign exit offboarding joining joiner new joinee onboarding checklist access revoke', notFor: 'Doer' },
   { id: 'tickets', label: 'Tickets', desc: 'Raise or track an IT, HR, Admin, Stock or Operations ticket', words: 'ticket tickets raise issue support helpdesk it hr admin stock operations' },
+  { id: 'crm', label: 'CRM', desc: 'Leads and pipeline', words: 'crm lead leads pipeline customer prospect sales reviews whatsapp wati runo calls' },
   { id: 'attendance', label: 'Attendance', desc: 'Check-in times, late days, monthly summary', words: 'attendance check in late present absent leave month summary' },
   { id: 'person/', label: 'My profile', desc: 'Your score trend, open tasks and appreciation', words: 'profile me my kudos appreciation' },
 ];

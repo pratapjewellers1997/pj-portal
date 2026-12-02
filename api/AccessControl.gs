@@ -43,6 +43,7 @@ var DEFAULT_ACCESS = [
   { id: 'command',       label: 'Command center', roles: ['Admin', 'Owner'] },
   { id: 'pc',            label: 'PC dashboard',  roles: ['PC', 'Admin', 'Owner'] },
   { id: 'tickets',       label: 'Tickets',       roles: ['Admin', 'Owner', 'Manager', 'Doer', 'PC', 'CRM'] },
+  { id: 'crm',           label: 'CRM',           roles: ['CRM', 'Admin', 'Owner'] },
 ];
 
 function accessHeaders_() { HEADERS[ACCESS_TAB] = ['Page ID', 'Label'].concat(PORTAL_ROLES); }
