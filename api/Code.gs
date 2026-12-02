@@ -27,6 +27,8 @@
  *   accessControl / updateAccessMatrix / updatePersonRole / updatePersonActive
  *   (Step 14, AccessControl.gs: Admin/Owner only — role-to-page matrix in the
  *   Registry's "Portal Access" tab, and Role/Active edits to the People tab)
+ *   command {session, from, to} -> {ok, range, staff, groups, totals}
+ *   (Step 15, Command.gs: Admin/Owner only — org-wide task health)
  */
 
 function doGet() {
@@ -76,6 +78,7 @@ function doPost(e) {
       case 'updateAccessMatrix': result = actionUpdateAccessMatrix_(req); break;
       case 'updatePersonRole':   result = actionUpdatePersonRole_(req); break;
       case 'updatePersonActive': result = actionUpdatePersonActive_(req); break;
+      case 'command':      result = actionCommand_(req); break;
       default:      throw apiError_('unknown_action');
     }
     var out = json_(result);

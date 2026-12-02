@@ -20,6 +20,7 @@ const lazy = {
   messages:   () => import('./messages.js'),
   chatadmin:  () => import('./chatadmin.js'),
   accesscontrol: () => import('./accesscontrol.js'),
+  command:    () => import('./command.js'),
 };
 
 /** Load a page module and call its render function, showing a skeleton while it loads */
@@ -57,6 +58,7 @@ const PAGES = [
   { id: 'insights', label: 'Insights' },
   { id: 'attendance', label: 'Attendance' },
   { id: 'accesscontrol', label: 'Access' },
+  { id: 'command', label: 'Command' },
 ];
 
 export function renderPortal(root, data, { onSignOut, session }) {
@@ -112,6 +114,12 @@ export function renderPortal(root, data, { onSignOut, session }) {
     if (id === 'accesscontrol' && ctx.allowed.has('accesscontrol')) {
       drawTabs('accesscontrol');
       lazyRender(view, 'accesscontrol', 'renderAccessControl', [ctx]);
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (id === 'command' && ctx.allowed.has('command')) {
+      drawTabs('command');
+      lazyRender(view, 'command', 'renderCommand', [ctx]);
       window.scrollTo(0, 0);
       return;
     }

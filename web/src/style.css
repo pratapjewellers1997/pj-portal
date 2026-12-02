@@ -756,3 +756,6 @@ table.scores td.sc { text-align: center; min-width: 70px; }
 .ac-matrix th:first-child, .ac-matrix td:first-child { text-align: left; }
 .ac-matrix input[type=checkbox] { width: 18px; height: 18px; cursor: pointer; }
 .ac-matrix input[type=checkbox]:disabled { cursor: default; opacity: .5; }
+
+/* ---------- Command center (Phase 1B) ---------- */
+.num-red { color: var(--red); }
