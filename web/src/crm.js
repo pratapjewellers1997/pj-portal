@@ -1,82 +1,306 @@
-import { h } from './dom.js';
+import { h, safeUrl } from './dom.js';
 import { callApi } from './api.js';
-import { loadingBox, ERRORS } from './workdata.js';
+import { dateBar, presetRange, tile, loadingBox, ERRORS } from './workdata.js';
 
-// CRM foundation (Phase 4): a shared lead list + pipeline, with a manual
-// per-lead activity log. Google Reviews / WATI (WhatsApp) / Runo (calls)
-// are "coming soon" placeholders here, wired up later when asked.
+// CRM (Phase 4, rebuilt): a proper multi-source dashboard, not just a
+// manual lead list. Sub-tabs across the top:
+//   Overview     — KPI tiles pulled from every stream
+//   Leads        — manual lead pipeline (the original Phase 4 UI, now with
+//                  search + status filter)
+//   Walk-in Enquiry — open items from the Walk-in Enquiry FMS
+//   NBD            — open items from the NBD FMS
+//   MECA           — open items from the MECA FMS, when present in the
+//                    Registry (otherwise explains what to do)
+//   Integrations — the Google Reviews / WATI / Runo "coming soon" cards
+//
+// Streams data comes from crmDashboard (CRM.gs), which reads the shared
+// snapshot Work/PC already uses. Leads data stays on getLeads/getLead.
 
 const errText = (e) => ERRORS[e?.message] || ({
   missing_fields: 'Please fill in the required fields.',
   forbidden: 'You do not have access to the CRM.',
   not_found: 'That lead was not found.',
   not_registered_person: 'That person is not an active portal user.',
+  busy: 'The portal is refreshing data. Please try again in a minute.',
 }[e?.message]) || 'Something went wrong. Please try again.';
 
 const STATUS_TONE = { New: 'amber', Contacted: '', Qualified: 'green', Converted: 'green', Lost: 'gray' };
-
 const MEMO_TTL = 5 * 60 * 1000;
-let memo = null;
-const state = { q: '', showNew: false };
+let leadsMemo = null;
+const dashMemo = new Map();
 
-export function resetCrm() { memo = null; Object.assign(state, { q: '', showNew: false }); }
+const state = {
+  ...presetRange('week'), preset: 'week',
+  tab: 'overview',            // overview | leads | enquiry | nbd | meca | integrations
+  q: '', statusFilter: 'all', // for the leads tab
+  showNew: false,
+};
+
+export function resetCrm() {
+  Object.assign(state, presetRange('week'), {
+    preset: 'week', tab: 'overview', q: '', statusFilter: 'all', showNew: false,
+  });
+  leadsMemo = null;
+  dashMemo.clear();
+}
+
+/* ---------- Data fetchers (cached) ---------- */
 
 function fetchLeads(ctx, force) {
-  if (!force && memo && Date.now() - memo.ts < MEMO_TTL) return memo.p;
-  const p = callApi('getLeads', { session: ctx.session }).catch((e) => { memo = null; throw e; });
-  memo = { p, ts: Date.now() };
+  if (!force && leadsMemo && Date.now() - leadsMemo.ts < MEMO_TTL) return leadsMemo.p;
+  const p = callApi('getLeads', { session: ctx.session }).catch((e) => { leadsMemo = null; throw e; });
+  leadsMemo = { p, ts: Date.now() };
+  return p;
+}
+function fetchDash(ctx, force) {
+  const key = `${state.from}|${state.to}`;
+  const hit = dashMemo.get(key);
+  if (!force && hit && Date.now() - hit.ts < MEMO_TTL) return hit.p;
+  const p = callApi('crmDashboard', { session: ctx.session, from: state.from, to: state.to })
+    .catch((e) => { dashMemo.delete(key); throw e; });
+  dashMemo.set(key, { p, ts: Date.now() });
   return p;
 }
 
+/* ---------- Router ---------- */
+
 export function renderCrm(root, ctx, leadId) {
   if (leadId) { renderDetail(root, ctx, leadId); return; }
-  const body = h('div', { class: 'page-body' }, loadingBox('Loading leads…'));
+
+  const body = h('div', { class: 'page-body' }, loadingBox('Loading CRM…'));
   root.replaceChildren(
     h('section', { class: 'page-head' },
       h('h1', {}, '\u{1F4D2} CRM'),
-      h('p', {}, 'Leads and the pipeline — Google Reviews, WhatsApp and call integrations come later.')),
+      h('p', {}, 'Leads, walk-in enquiries, new business and MECA follow-ups — all in one place.'),
+      dateBar(state, (next) => { Object.assign(state, next); renderCrm(root, ctx); })),
+    tabStrip(root, ctx),
     body);
-  fetchLeads(ctx).then((d) => drawPipeline(body, d, ctx))
-    .catch((e) => body.replaceChildren(h('div', { class: 'notice error' }, h('p', {}, errText(e)),
-      h('button', { type: 'button', class: 'btn-navy', onclick: () => renderCrm(root, ctx) }, 'Try again'))));
+
+  // Which sources we need depends on the active tab. Overview/Leads need
+  // both; Enquiry/NBD/MECA need the dashboard; Integrations needs neither.
+  const needDash = state.tab !== 'leads' && state.tab !== 'integrations';
+  const needLeads = state.tab === 'overview' || state.tab === 'leads';
+
+  const promises = [];
+  if (needDash) promises.push(fetchDash(ctx).catch((e) => ({ __err: e })));
+  else promises.push(Promise.resolve(null));
+  if (needLeads) promises.push(fetchLeads(ctx).catch((e) => ({ __err: e })));
+  else promises.push(Promise.resolve(null));
+
+  Promise.all(promises).then(([dash, leads]) => {
+    const err = (dash && dash.__err) || (leads && leads.__err);
+    if (err) {
+      body.replaceChildren(h('div', { class: 'notice error' }, h('p', {}, errText(err)),
+        h('button', { type: 'button', class: 'btn-navy', onclick: () => renderCrm(root, ctx) }, 'Try again')));
+      return;
+    }
+    drawTab(body, dash, leads, ctx, root);
+  });
 }
 
-/* ---------- Pipeline + new-lead form ---------- */
+function tabStrip(root, ctx) {
+  const TABS = [
+    ['overview',     'Overview'],
+    ['leads',        'Leads'],
+    ['enquiry',      'Walk-in Enquiry'],
+    ['nbd',          'NBD'],
+    ['meca',         'MECA'],
+    ['integrations', 'Integrations'],
+  ];
+  return h('nav', { class: 'crm-tabs', 'aria-label': 'CRM sections' },
+    TABS.map(([id, label]) => h('a', {
+      href: '#crm', class: `crm-tab${state.tab === id ? ' on' : ''}`,
+      onclick: (e) => { e.preventDefault(); state.tab = id; renderCrm(root, ctx); },
+    }, label)));
+}
 
-function drawPipeline(body, d, ctx) {
-  const newBtn = h('button', { type: 'button', class: 'btn-navy-solid', onclick: () => { state.showNew = !state.showNew; drawPipeline(body, d, ctx); } },
-    state.showNew ? 'Cancel' : '+ Add lead');
-  const search = h('input', { class: 'search', type: 'search', placeholder: 'Find a lead…', 'aria-label': 'Find a lead', value: state.q,
-    oninput: (e) => { state.q = e.target.value.trim().toLowerCase(); draw(); } });
-  const board = h('div', { class: 'vs-grid' });
+function drawTab(body, dash, leads, ctx, root) {
+  const goto = (tab) => { state.tab = tab; renderCrm(root, ctx); };
+  switch (state.tab) {
+    case 'overview':     return drawOverview(body, dash, leads, ctx, root, goto);
+    case 'leads':        return drawLeads(body, leads, ctx, root);
+    case 'enquiry':      return drawStream(body, dash, 'enquiry', 'Walk-in Enquiry', 'Open enquiries waiting on your team.');
+    case 'nbd':          return drawStream(body, dash, 'nbd', 'NBD', 'New business development follow-ups still open.');
+    case 'meca':         return drawStream(body, dash, 'meca', 'MECA', 'MECA open items — only the parts tracked in the FMS snapshot.');
+    case 'integrations': return drawIntegrations(body);
+  }
+}
 
-  function draw() {
-    const shown = d.leads.filter((l) => !state.q || `${l.name} ${l.phone} ${l.email} ${l.assignedToName}`.toLowerCase().includes(state.q));
-    board.replaceChildren(...d.statuses.map((status) => {
-      const col = shown.filter((l) => l.status === status);
-      return h('div', { class: 'vs-card' },
-        h('div', { class: 'ca-row' }, h('h3', { class: 'section-title' }, status), h('span', { class: 'pill pill-gray' }, String(col.length))),
-        col.length ? h('ul', { class: 'gs-list' }, col.map(leadRow)) : h('p', { class: 'empty' }, 'No leads here.'));
-    }));
+/* ---------- Overview tab ---------- */
+
+function drawOverview(body, dash, leads, ctx, root, goto) {
+  const k = dash.kpis;
+  const total = (leads?.leads?.length || 0) + k.openTotal;
+  body.replaceChildren(
+    h('p', { class: 'muted-sm' }, `${total} active CRM item${total === 1 ? '' : 's'} across all sources · data as of ${fmt(dash.builtAt)}`),
+    h('div', { class: 'kpis' },
+      tile('Open leads', k.leads.open, k.leads.open ? 'amber' : '', `${k.leads.total} total`),
+      tile('Walk-in enquiries', k.enquiry.open, k.enquiry.overdue ? 'red' : (k.enquiry.open ? 'amber' : ''), `${k.enquiry.overdue} overdue`),
+      tile('NBD follow-ups', k.nbd.open, k.nbd.overdue ? 'red' : (k.nbd.open ? 'amber' : ''), `${k.nbd.overdue} overdue`),
+      tile('MECA follow-ups', k.meca.open, k.meca.overdue ? 'red' : (k.meca.open ? 'amber' : ''), `${k.meca.overdue} overdue`),
+      tile('Converted leads', k.leads.converted, 'green')),
+
+    // Lead-status mini breakdown
+    h('section', { class: 'ca-box' },
+      h('h2', { class: 'section-title' }, 'Lead pipeline'),
+      h('div', { class: 'ca-table-wrap' },
+        h('table', { class: 'ca-table' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'Status'), h('th', { class: 'num' }, 'Count'))),
+          h('tbody', {}, Object.entries(k.leads.byStatus).map(([s, n]) => h('tr', {},
+            h('td', {}, h('span', { class: `pill pill-${STATUS_TONE[s] || 'gray'}` }, s)),
+            h('td', { class: 'num' }, String(n)))))))),
+
+    // Recent leads (top 5)
+    recentLeadsSection(leads, goto),
+
+    // Stream highlights (top 3 overdue per stream that exists)
+    streamHighlights(dash, 'enquiry', 'Walk-in Enquiry', goto),
+    streamHighlights(dash, 'nbd', 'NBD', goto),
+    streamHighlights(dash, 'meca', 'MECA', goto));
+}
+
+function recentLeadsSection(leads, goto) {
+  if (!leads) return null;
+  const recent = [...leads.leads].sort((a, b) => b.createdAt - a.createdAt).slice(0, 5);
+  return h('section', { class: 'ca-box' },
+    h('div', { class: 'ca-row' }, h('h2', { class: 'section-title' }, 'Recent leads'),
+      h('a', { href: '#', class: 'link-btn', onclick: (e) => { e.preventDefault(); goto('leads'); } }, 'See all →')),
+    recent.length ? h('ul', { class: 'gs-list' }, recent.map(leadRowCompact))
+      : h('p', { class: 'empty' }, 'No leads yet — open the Leads tab to add one.'));
+}
+
+function streamHighlights(dash, key, label, goto) {
+  const stream = dash.streams[key] || [];
+  if (!stream.length) return null;
+  const top = stream.slice(0, 3);
+  return h('section', { class: 'ca-box' },
+    h('div', { class: 'ca-row' }, h('h2', { class: 'section-title' }, `${label} — chase first`),
+      h('a', { href: '#', class: 'link-btn', onclick: (e) => { e.preventDefault(); goto(key); } }, 'See all →')),
+    h('ul', { class: 'ca-task-list' }, top.map((t) => streamRow(t))));
+}
+
+/* ---------- Stream tab (Enquiry / NBD / MECA) ---------- */
+
+function drawStream(body, dash, key, label, subtitle) {
+  const stream = dash.streams[key] || [];
+  const matched = dash.matched && dash.matched[key];
+
+  if (!stream.length && !matched) {
+    // We never found a system by this name in the Registry.
+    body.replaceChildren(
+      h('section', { class: 'ca-box' },
+        h('h2', { class: 'section-title' }, `${label} — not found`),
+        h('p', {}, `No system named ${label} is listed in the Registry’s Systems tab, so this view is empty.`),
+        h('p', { class: 'muted-sm' }, 'If you have a sheet for this, tell Rohan the exact system name on the Systems tab and add it to CRM_STREAM_MATCHERS in CRM.gs.')));
+    return;
   }
 
-  const parts = [h('div', { class: 'ca-row' }, newBtn), search];
-  if (state.showNew) parts.push(newLeadForm(d, ctx, body));
-  parts.push(board, placeholders());
-  body.replaceChildren(...parts);
-  draw();
+  // Simple KPIs for the stream
+  const k = dash.kpis[key];
+  const overdue = stream.filter((t) => t.status === 'overdue');
+  const pending = stream.filter((t) => t.status === 'pending');
+
+  // Group by person
+  const byPerson = {};
+  stream.forEach((t) => (t.who.length ? t.who : [{ email: '__unassigned__', name: 'Unassigned', registered: false }]).forEach((w) => {
+    (byPerson[w.email] = byPerson[w.email] || { name: w.name, email: w.email, registered: w.registered, tasks: [] }).tasks.push(t);
+  }));
+  const groups = Object.values(byPerson).sort((a, b) =>
+    b.tasks.filter((t) => t.status === 'overdue').length - a.tasks.filter((t) => t.status === 'overdue').length
+    || b.tasks.length - a.tasks.length);
+
+  body.replaceChildren(
+    h('p', { class: 'muted-sm' }, subtitle),
+    h('div', { class: 'kpis' },
+      tile('Open', k.open, k.open ? 'amber' : ''),
+      tile('Overdue', k.overdue, k.overdue ? 'red' : ''),
+      tile('People involved', k.people)),
+
+    overdue.length ? h('section', { class: 'ca-box ca-hotspot' },
+      h('h2', { class: 'section-title' }, `\u{1F525} Overdue (${overdue.length})`),
+      h('ul', { class: 'ca-task-list' }, overdue.map((t) => streamRow(t, { showPerson: true })))) : null,
+
+    h('section', { class: 'ca-box' },
+      h('h2', { class: 'section-title' }, 'By person'),
+      groups.length ? h('div', { class: 'pc-bucket-body' }, groups.map((g) => h('div', { class: 'pc-person' },
+        h('div', { class: 'pc-person-head' },
+          g.registered
+            ? h('a', { href: `#person/${encodeURIComponent(g.email)}`, class: 'pc-name' }, g.name)
+            : h('b', { class: 'muted-sm' }, g.name),
+          h('span', { class: 'muted-sm' }, `${g.tasks.length} item${g.tasks.length === 1 ? '' : 's'}`)),
+        h('ul', { class: 'ca-task-list' }, g.tasks.map((t) => streamRow(t, { showPerson: false }))))))
+        : h('p', { class: 'empty' }, `No open ${label} items for this range.`)));
 }
 
-function leadRow(l) {
+function streamRow(t, opts) {
+  opts = opts || {};
+  const tone = t.status === 'overdue' ? (t.daysOverdue >= 14 ? 'red' : t.daysOverdue >= 7 ? 'red' : 'amber') : '';
+  const ageText = t.status === 'overdue'
+    ? (t.daysOverdue === 0 ? 'overdue today' : `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue`)
+    : `due ${fmtDate(t.planned)}`;
+  const who = (t.who || []).filter((w) => w.registered).map((w) => w.name).join(', ') || 'unassigned';
+  const url = safeUrl(t.url);
+  return h('li', { class: `ca-task ${tone ? `ca-task-${tone}` : ''}` },
+    h('div', { class: 'ca-task-main' },
+      h('span', { class: 'ca-task-text' }, t.task || t.label || t.key),
+      url ? h('a', { class: 'ca-task-open', href: url, target: '_blank', rel: 'noopener', title: 'Open in source sheet' }, '↗') : null),
+    h('div', { class: 'ca-task-meta' },
+      h('span', { class: 'ca-task-sys' }, t.system),
+      t.step != null ? h('span', { class: 'pill pill-gray' }, `Step ${t.step + 1}`) : null,
+      h('span', { class: `pill pill-${tone || 'gray'}` }, ageText),
+      opts.showPerson ? h('span', {}, `→ ${who}`) : null));
+}
+
+/* ---------- Leads tab (richer than before) ---------- */
+
+function drawLeads(body, leads, ctx, root) {
+  if (!leads) { body.replaceChildren(h('p', { class: 'empty' }, 'Loading…')); return; }
+  const newBtn = h('button', { type: 'button', class: 'btn-navy-solid',
+    onclick: () => { state.showNew = !state.showNew; drawLeads(body, leads, ctx, root); } },
+    state.showNew ? 'Cancel' : '+ Add lead');
+  const search = h('input', { class: 'search', type: 'search', placeholder: 'Find a lead…', 'aria-label': 'Find a lead',
+    value: state.q, oninput: (e) => { state.q = e.target.value.trim().toLowerCase(); redraw(); } });
+  const statusChips = h('div', { class: 'chip-row', role: 'group', 'aria-label': 'Lead status' },
+    ['all', ...leads.statuses].map((s) => h('button', {
+      type: 'button', class: `chip${state.statusFilter === s ? ' on' : ''}`, 'aria-pressed': String(state.statusFilter === s),
+      onclick: () => { state.statusFilter = s; redraw(); },
+    }, s === 'all' ? 'All' : s)));
+  const board = h('div', { class: 'vs-grid' });
+
+  function redraw() {
+    const shown = leads.leads.filter((l) =>
+      (state.statusFilter === 'all' || l.status === state.statusFilter) &&
+      (!state.q || `${l.name} ${l.phone} ${l.email} ${l.assignedToName}`.toLowerCase().includes(state.q)));
+    // Status-grouped board (pipeline).
+    board.replaceChildren(...leads.statuses
+      .filter((s) => state.statusFilter === 'all' || state.statusFilter === s)
+      .map((status) => {
+        const col = shown.filter((l) => l.status === status);
+        return h('div', { class: 'vs-card' },
+          h('div', { class: 'ca-row' }, h('h3', { class: 'section-title' }, status),
+            h('span', { class: `pill pill-${STATUS_TONE[status] || 'gray'}` }, String(col.length))),
+          col.length ? h('ul', { class: 'gs-list' }, col.map(leadRowCompact)) : h('p', { class: 'empty' }, 'None here.'));
+      }));
+  }
+
+  const parts = [h('div', { class: 'ca-row' }, newBtn), search, statusChips];
+  if (state.showNew) parts.push(newLeadForm(leads, ctx, body, root));
+  parts.push(board);
+  body.replaceChildren(...parts);
+  redraw();
+}
+
+function leadRowCompact(l) {
   return h('li', {},
     h('a', { href: `#crm/${encodeURIComponent(l.id)}`, class: 'gs-row' },
       h('span', { class: 'gs-main' },
         h('b', {}, l.name),
-        h('span', { class: 'muted-sm' }, `${l.phone || l.email || l.source}${l.assignedToName ? ` · ${l.assignedToName}` : ''}`)),
+        h('span', { class: 'muted-sm' },
+          `${l.phone || l.email || l.source}${l.assignedToName ? ` · ${l.assignedToName}` : ''}`)),
       h('span', { class: 'chev', 'aria-hidden': 'true' }, '›')));
 }
 
-function newLeadForm(d, ctx, body) {
+function newLeadForm(d, ctx, body, root) {
   const name = h('input', { type: 'text', placeholder: 'Name', 'aria-label': 'Name', maxlength: '100' });
   const phone = h('input', { type: 'tel', placeholder: 'Phone', 'aria-label': 'Phone', maxlength: '20' });
   const email = h('input', { type: 'email', placeholder: 'Email', 'aria-label': 'Email', maxlength: '100' });
@@ -91,7 +315,8 @@ function newLeadForm(d, ctx, body) {
       try {
         await callApi('createLead', { session: ctx.session, name: name.value, phone: phone.value, email: email.value, source: sourceSel.value, notes: notes.value });
         state.showNew = false;
-        fetchLeads(ctx, true).then((d2) => drawPipeline(body, d2, ctx));
+        const d2 = await fetchLeads(ctx, true);
+        drawLeads(body, d2, ctx, root);
       } catch (e) { msg.textContent = errText(e); submit.disabled = false; }
     },
   }, 'Add lead');
@@ -102,30 +327,32 @@ function newLeadForm(d, ctx, body) {
     h('div', { class: 'ca-row' }, submit, msg));
 }
 
-function placeholders() {
+/* ---------- Integrations tab ---------- */
+
+function drawIntegrations(body) {
   const card = (icon, title, text) => h('div', { class: 'vs-card' },
     h('div', { class: 'ca-row' }, h('span', {}, icon), h('h3', { class: 'section-title' }, title), h('span', { class: 'pill pill-gray' }, 'Coming soon')),
     h('p', { class: 'muted-sm' }, text));
-  return h('div', { class: 'vs-grid' },
+  body.replaceChildren(h('div', { class: 'vs-grid' },
     card('⭐', 'Google Reviews', 'New reviews will show up here as leads to follow up on.'),
     card('\u{1F4AC}', 'WhatsApp (WATI)', 'Incoming WhatsApp enquiries will create or update leads automatically.'),
-    card('☎️', 'Calls (Runo)', 'Call logs and recordings will attach to the matching lead.'));
+    card('☎️', 'Calls (Runo)', 'Call logs and recordings will attach to the matching lead.')));
 }
 
-/* ---------- Detail view ---------- */
+/* ---------- Lead detail view (reused from Phase 4) ---------- */
 
 function renderDetail(root, ctx, id) {
   const body = h('div', { class: 'page-body' }, loadingBox('Loading lead…'));
   root.replaceChildren(
     h('section', { class: 'page-head' }, h('a', { href: '#crm', class: 'vs-link' }, '← CRM'), h('h1', {}, id)),
     body);
-  callApi('getLead', { session: ctx.session, id }).then((d) => drawDetail(body, d, ctx, id))
+  callApi('getLead', { session: ctx.session, id }).then((d) => drawDetail(body, d, ctx, id, root))
     .catch((e) => body.replaceChildren(h('div', { class: 'notice error' }, h('p', {}, errText(e)))));
 }
 
-function drawDetail(body, d, ctx, id) {
+function drawDetail(body, d, ctx, id, root) {
   const l = d.lead;
-  const reload = () => { memo = null; renderDetail(document.querySelector('.view'), ctx, id); };
+  const reload = () => { leadsMemo = null; renderDetail(root, ctx, id); };
   const msg = h('span', { class: 'muted-sm', role: 'status' });
 
   const statusSel = h('select', { 'aria-label': 'Status' }, d.statuses.map((s) => h('option', { value: s, selected: s === l.status ? true : null }, s)));
@@ -140,7 +367,8 @@ function drawDetail(body, d, ctx, id) {
 
   const parts = [
     h('section', { class: 'ca-box' },
-      h('div', { class: 'ca-row' }, h('h2', { class: 'section-title' }, l.name), h('span', { class: `pill pill-${STATUS_TONE[l.status] || 'gray'}` }, l.status)),
+      h('div', { class: 'ca-row' }, h('h2', { class: 'section-title' }, l.name),
+        h('span', { class: `pill pill-${STATUS_TONE[l.status] || 'gray'}` }, l.status)),
       h('p', { class: 'muted-sm' }, `${l.phone || '—'} · ${l.email || '—'} · ${l.source}`),
       l.notes ? h('p', {}, l.notes) : null,
       h('p', { class: 'muted-sm' }, `Assigned to ${l.assignedToName || 'nobody yet'} · Last contact ${fmt(l.lastContactAt)}`)),
@@ -163,7 +391,8 @@ function drawDetail(body, d, ctx, id) {
     h('h2', { class: 'section-title' }, 'Activity'),
     h('div', { class: 'ca-row' }, note, logBtn, logMsg),
     d.activity.length
-      ? h('ul', { class: 'gs-list' }, d.activity.map((a) => h('li', {}, h('span', { class: 'muted-sm' }, `${fmt(a.at)} · ${a.by}`), h('p', {}, a.note))))
+      ? h('ul', { class: 'gs-list' }, d.activity.map((a) => h('li', {},
+          h('span', { class: 'muted-sm' }, `${fmt(a.at)} · ${a.by}`), h('p', {}, a.note))))
       : h('p', { class: 'empty' }, 'No activity logged yet.')));
 
   body.replaceChildren(...parts);
@@ -172,4 +401,8 @@ function drawDetail(body, d, ctx, id) {
 function fmt(v) {
   if (!v) return '—';
   return new Date(v).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+}
+function fmtDate(ms) {
+  if (!ms) return '—';
+  return new Date(ms).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
 }

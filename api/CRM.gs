@@ -29,6 +29,16 @@
  *   getLead        {session, id} -> {ok, lead, activity}
  *   updateLead     {session, id, name?, phone?, email?, source?, status?, notes?, assignedTo?}
  *   addLeadActivity {session, id, note} -> also bumps Last Contact Date
+ *
+ * Phase D add-on: crmDashboard pulls the actual CRM-relevant data that
+ * already flows through the Work.gs snapshot — open Walk-in Enquiry and
+ * NBD (and MECA, if the Registry has a system by that name) follow-ups.
+ * The snapshot gives us task-level data (who is on step N of a given
+ * record, when it's due); if/when Rohan wants a per-customer record view
+ * instead, that'd be a second pass that parses the FMSs' own rows directly.
+ *
+ *   crmDashboard {session, from, to} -> {ok, range, builtAt, kpis, leads,
+ *                                        streams: {enquiry, nbd, meca?}}
  */
 
 var LEADS_TAB = 'Portal Leads';
@@ -193,3 +203,110 @@ function loadLeadActivity_() {
 }
 
 function clearLeadsCache_() { CacheService.getScriptCache().remove('leads_v1'); }
+
+/* ================= Phase D: CRM dashboard (multi-source) ================= */
+
+// Which system names we treat as CRM streams. Matched case-insensitively
+// against the Registry's Systems tab via loadSystemGroups_(). Edit this map
+// to add/rename streams (e.g. a MECA sheet with a different name) — no
+// schema change needed.
+var CRM_STREAM_MATCHERS = {
+  enquiry: ['walk-in enquiry', 'walkin enquiry', 'enquiry form', 'enquiry'],
+  nbd:     ['nbd', 'new business development'],
+  meca:    ['meca']
+};
+
+/** crmDashboard {session, from, to} -> overview + per-stream open task lists. */
+function actionCrmDashboard_(req) {
+  requireCrm_(req);
+  var range = parseRange_(req.from, req.to);
+  var data = range.historic ? loadHistory_(range)
+    : (loadSnapshot_() || buildSnapshotLocked_(60000) || loadSnapshot_());
+  if (!data) throw apiError_('busy');
+  var now = Date.now();
+
+  // Build a system-name -> stream-key map for this run.
+  var groups = loadSystemGroups_();
+  var streamOf = {};
+  Object.keys(groups).forEach(function (sysId) {
+    var name = String(groups[sysId].name || '').trim().toLowerCase();
+    Object.keys(CRM_STREAM_MATCHERS).forEach(function (streamKey) {
+      if (CRM_STREAM_MATCHERS[streamKey].indexOf(name) > -1) streamOf[sysId] = streamKey;
+    });
+  });
+
+  // People lookup (same canonical-email + name resolution PC.gs uses).
+  var people = loadPeople_(false).filter(function (p) {
+    return p.active && PORTAL_ROLES.indexOf(p.role) > -1 && p.accountType !== 'Alias';
+  });
+  var canonical = {}, nameOf = {};
+  people.forEach(function (p) { p.emails.forEach(function (e) { canonical[e] = p.emails[0]; nameOf[e] = p.name; }); });
+
+  // Walk the snapshot once, bucket into streams.
+  var streams = { enquiry: [], nbd: [], meca: [] };
+  data.tasks.forEach(function (t) {
+    if (t.y !== 'FMS') return;
+    var sk = streamOf[t.s];
+    if (!sk) return;
+    if (t.d) return; // only open items
+    var overdue = t.p < now;
+    streams[sk].push({
+      sys: t.s, system: t.n, key: t.k, label: t.l, task: t.t, step: t.i == null ? null : t.i,
+      planned: t.p, status: overdue ? 'overdue' : 'pending',
+      daysOverdue: overdue ? Math.floor((now - t.p) / 86400000) : 0,
+      who: (t.w || []).map(function (e) {
+        var k = canonical[e];
+        return { email: k || e, name: k ? nameOf[e] : e, registered: Boolean(k) };
+      }),
+      url: (data.bases[t.b] || '') + t.u
+    });
+  });
+  Object.keys(streams).forEach(function (k) {
+    streams[k].sort(function (a, b) {
+      if ((a.status === 'overdue') !== (b.status === 'overdue')) return a.status === 'overdue' ? -1 : 1;
+      return a.planned - b.planned;
+    });
+  });
+
+  // Leads KPIs for the same dashboard — same source as getLeads.
+  var allLeads = loadLeads_(false);
+  var leadKpis = { total: allLeads.length, byStatus: {}, open: 0, converted: 0, lost: 0 };
+  LEAD_STATUSES.forEach(function (s) { leadKpis.byStatus[s] = 0; });
+  allLeads.forEach(function (l) {
+    leadKpis.byStatus[l.status] = (leadKpis.byStatus[l.status] || 0) + 1;
+    if (l.status === 'Converted') leadKpis.converted++;
+    else if (l.status === 'Lost') leadKpis.lost++;
+    else leadKpis.open++;
+  });
+
+  // Cross-source KPIs.
+  var kpis = {
+    leads: leadKpis,
+    enquiry: streamStats_(streams.enquiry),
+    nbd: streamStats_(streams.nbd),
+    meca: streamStats_(streams.meca),
+    openTotal: streams.enquiry.length + streams.nbd.length + streams.meca.length,
+    overdueTotal: [streams.enquiry, streams.nbd, streams.meca]
+      .reduce(function (s, arr) { return s + arr.filter(function (t) { return t.status === 'overdue'; }).length; }, 0)
+  };
+
+  return {
+    ok: true, range: { from: range.fromKey, to: range.toKey }, builtAt: data.builtAt,
+    kpis: kpis, streams: streams,
+    // Report which stream names were matched / missing, so the frontend can tell the
+    // user "MECA sheet not found in the Registry" without guessing.
+    matched: Object.keys(CRM_STREAM_MATCHERS).reduce(function (acc, k) {
+      acc[k] = streams[k].length > 0 || Object.keys(streamOf).some(function (sysId) { return streamOf[sysId] === k; });
+      return acc;
+    }, {})
+  };
+}
+
+function streamStats_(list) {
+  var overdue = list.filter(function (t) { return t.status === 'overdue'; }).length;
+  var emails = {};
+  list.forEach(function (t) {
+    (t.who || []).forEach(function (w) { if (w.registered) emails[w.email] = true; });
+  });
+  return { open: list.length, overdue: overdue, people: Object.keys(emails).length };
+}
