@@ -2,35 +2,57 @@ import { h, safeUrl } from './dom.js';
 import { callApi } from './api.js';
 import { dateBar, presetRange, tile, loadingBox, ERRORS } from './workdata.js';
 
-// PC (Process Coordinator) dashboard (Phase 2): the open FMS/checklist
-// steps that need chasing right now, grouped by staff member, with
-// overdue-first ordering and filters by staff/source/status.
+// PC (Process Coordinator) dashboard (Phase 2, rebuilt): a daily follow-up
+// tool. Age buckets (>7d / 3-7d / 1-2d / today / upcoming), grouped by
+// person inside each bucket, per-task "Mark contacted" that sticks for the
+// day in localStorage so you don't chase the same thing twice, copy-ready
+// follow-up messages, and a progress counter at the top ("chased 8 of 23
+// overdue today"). Backend (PC.gs) already returns task text, system,
+// step, who and source URL — this is a frontend-only rebuild around the
+// workflow, not a data change.
 
 const SESSION_ERRORS = ['session_expired', 'no_session', 'not_registered', 'inactive'];
 const errText = (e) => ERRORS[e?.message] || (e?.message === 'forbidden'
   ? 'This page is for PC, Admin and Owner.' : (e?.message === 'busy'
     ? 'The portal is refreshing data. Please try again in a minute.' : 'Could not load the PC dashboard.'));
 
-const STATUS_LABEL = { overdue: ['Overdue', 'red'], due_today: ['Due today', 'amber'], upcoming: ['Upcoming', 'gray'] };
 const MEMO_TTL = 10 * 60 * 1000;
 const memo = new Map();
-const state = { ...presetRange('week'), preset: 'week', person: '', source: '', status: 'all' };
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-export function resetPc() { Object.assign(state, presetRange('week'), { preset: 'week', person: '', source: '', status: 'all' }); memo.clear(); }
+const state = {
+  ...presetRange('week'), preset: 'week',
+  person: '', source: '', q: '',
+  hideContacted: false,
+  openBuckets: new Set(['hot', 'overdue', 'recent', 'today']), // "upcoming" collapsed by default
+};
+
+export function resetPc() {
+  Object.assign(state, presetRange('week'), {
+    preset: 'week', person: '', source: '', q: '', hideContacted: false,
+    openBuckets: new Set(['hot', 'overdue', 'recent', 'today']),
+  });
+  memo.clear();
+}
 
 export function renderPc(root, ctx) {
   const body = h('div', { class: 'page-body' }, loadingBox('Loading the PC dashboard…'));
   root.replaceChildren(
     h('section', { class: 'page-head' },
       h('h1', {}, '\u{1F4CB} PC dashboard'),
-      h('p', {}, 'Open FMS and checklist steps that need follow-up — overdue first, then due today, then upcoming.'),
+      h('p', {}, 'Daily follow-up — chase the oldest first, mark contacted so you don’t repeat.'),
       dateBar(state, (next) => { Object.assign(state, next); renderPc(root, ctx); })),
     body);
 
   const key = `${state.from}|${state.to}`;
   const cached = memo.get(key);
   const p = (cached && Date.now() - cached.ts < MEMO_TTL) ? cached.p
-    : (() => { const req = callApi('pcDashboard', { session: ctx.session, from: state.from, to: state.to }).catch((e) => { memo.delete(key); throw e; }); memo.set(key, { p: req, ts: Date.now() }); return req; })();
+    : (() => {
+        const req = callApi('pcDashboard', { session: ctx.session, from: state.from, to: state.to })
+          .catch((e) => { memo.delete(key); throw e; });
+        memo.set(key, { p: req, ts: Date.now() });
+        return req;
+      })();
 
   p.then((d) => draw(body, d, ctx, () => renderPc(root, ctx)))
     .catch((e) => body.replaceChildren(h('div', { class: 'notice error' },
@@ -40,108 +62,189 @@ export function renderPc(root, ctx) {
         : h('button', { type: 'button', class: 'btn-navy', onclick: () => renderPc(root, ctx) }, 'Try again'))));
 }
 
+/* ---------- Contacted state (local to this browser, per calendar day) ---------- */
+
+const todayKey = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }); // YYYY-MM-DD in IST
+const contactedStorageKey = () => `pc_contacted_${todayKey()}`;
+function loadContacted() {
+  try { return new Set(JSON.parse(localStorage.getItem(contactedStorageKey()) || '[]')); }
+  catch { return new Set(); }
+}
+function saveContacted(set) {
+  try { localStorage.setItem(contactedStorageKey(), JSON.stringify([...set])); } catch {}
+}
+// A task's stable per-day id: sys + source + key + step (step distinguishes multi-step FMS rows)
+const taskId = (t) => `${t.sys}|${t.source}|${t.key}|${t.step ?? ''}`;
+
+/* ---------- Draw ---------- */
+
 function draw(body, d, ctx, reload) {
-  const s = d.summary;
-  const list = h('div', {});
-  const personSel = h('select', { 'aria-label': 'Staff member' },
+  const now = Date.now();
+  const contacted = loadContacted();
+
+  // Enrich each task with daysOverdue + a derived bucket.
+  const enriched = d.tasks.map((t) => {
+    const days = t.status === 'overdue' ? Math.floor((now - t.planned) / DAY_MS) : 0;
+    let bucket;
+    if (t.status === 'overdue') bucket = days >= 7 ? 'hot' : days >= 3 ? 'overdue' : 'recent';
+    else if (t.status === 'due_today') bucket = 'today';
+    else bucket = 'upcoming';
+    return { ...t, daysOverdue: days, bucket, id: taskId(t) };
+  });
+
+  // Filter bar inputs
+  const personSel = h('select', { 'aria-label': 'Staff member', onchange: (e) => { state.person = e.target.value; drawList(); } },
     h('option', { value: '' }, 'Everyone'),
     d.people.map((p) => h('option', { value: p.email, selected: state.person === p.email ? true : null }, p.name)));
-  personSel.addEventListener('change', () => { state.person = personSel.value; drawList(); });
-  const sourceSel = h('select', { 'aria-label': 'Source' },
+  const sourceSel = h('select', { 'aria-label': 'Source', onchange: (e) => { state.source = e.target.value; drawList(); } },
     h('option', { value: '' }, 'All sources'),
     d.sources.map((src) => h('option', { value: src, selected: state.source === src ? true : null }, src)));
-  sourceSel.addEventListener('change', () => { state.source = sourceSel.value; drawList(); });
-  const statusChips = h('div', { class: 'chip-row', role: 'group', 'aria-label': 'Status' },
-    [['all', 'All'], ['overdue', 'Overdue'], ['due_today', 'Due today'], ['upcoming', 'Upcoming']].map(([id, label]) => h('button', {
-      type: 'button', class: `chip${state.status === id ? ' on' : ''}`, 'aria-pressed': String(state.status === id),
-      onclick: () => { state.status = id; drawList(); },
-    }, label)));
+  const search = h('input', { class: 'search', type: 'search', placeholder: 'Find in task text…', 'aria-label': 'Find in task text',
+    value: state.q, oninput: (e) => { state.q = e.target.value.trim().toLowerCase(); drawList(); } });
+  const hideToggle = h('button', { type: 'button', class: `chip${state.hideContacted ? ' on' : ''}`, 'aria-pressed': String(state.hideContacted),
+    onclick: () => { state.hideContacted = !state.hideContacted; drawList(); } },
+    state.hideContacted ? '✓ Hiding contacted' : 'Hide contacted');
+
+  const buckets = h('div', {});
 
   function drawList() {
-    const filtered = d.tasks.filter((t) =>
+    const filtered = enriched.filter((t) =>
       (!state.person || t.who.some((w) => w.email === state.person)) &&
       (!state.source || t.system === state.source) &&
-      (state.status === 'all' || t.status === state.status));
-    list.replaceChildren(state.person || !shouldGroup(state) ? flatList(filtered) : groupedByStaff(filtered, d.people));
+      (!state.q || `${t.task} ${t.label} ${t.system} ${t.who.map((w) => w.name).join(' ')}`.toLowerCase().includes(state.q)) &&
+      (!state.hideContacted || !contacted.has(t.id)));
+
+    // Follow-up progress (overdue only) — shows "chased X of Y" as a subheader.
+    const overdueAll = enriched.filter((t) => t.status === 'overdue' && (!state.person || t.who.some((w) => w.email === state.person)));
+    const chased = overdueAll.filter((t) => contacted.has(t.id)).length;
+
+    const groups = bucketize(filtered);
+    buckets.replaceChildren(
+      h('p', { class: 'pc-progress' },
+        h('b', {}, `${chased} / ${overdueAll.length}`), ` overdue items marked contacted today`,
+        chased ? h('button', { type: 'button', class: 'link-btn', onclick: () => { contacted.clear(); saveContacted(contacted); drawList(); } }, ' · Reset for today') : null),
+      ...BUCKET_DEFS.map(([id, label, emoji, tone]) => bucketSection(id, label, emoji, tone, groups[id] || [], contacted, drawList)));
   }
 
   body.replaceChildren(
+    h('div', { class: 'ca-grid pc-filters' },
+      h('label', { class: 'select' }, h('span', {}, 'Staff member'), personSel),
+      h('label', { class: 'select' }, h('span', {}, 'Source'), sourceSel),
+      search),
+    h('div', { class: 'chip-row' }, hideToggle),
     h('p', { class: 'muted-sm' }, `Data as of ${fmt(d.builtAt)}`),
     h('div', { class: 'kpis' },
-      tile('Total', s.total, '', 'this range'),
-      tile('Overdue', s.overdue, s.overdue ? 'red' : ''),
-      tile('Due today', s.dueToday, s.dueToday ? 'amber' : ''),
-      tile('Upcoming', s.upcoming),
-      tile('Completion', s.completionRate == null ? '—' : `${s.completionRate}%`, s.completionRate == null ? '' : s.completionRate >= 75 ? 'green' : s.completionRate >= 50 ? 'amber' : 'red')),
-    h('div', { class: 'ca-grid' },
-      h('label', { class: 'select' }, h('span', {}, 'Staff member'), personSel),
-      h('label', { class: 'select' }, h('span', {}, 'Source'), sourceSel)),
-    statusChips,
-    list);
+      tile('Total', d.summary.total, '', 'this range'),
+      tile('Overdue', d.summary.overdue, d.summary.overdue ? 'red' : ''),
+      tile('Due today', d.summary.dueToday, d.summary.dueToday ? 'amber' : ''),
+      tile('Upcoming', d.summary.upcoming),
+      tile('Completion', d.summary.completionRate == null ? '—' : `${d.summary.completionRate}%`,
+        d.summary.completionRate == null ? '' : d.summary.completionRate >= 75 ? 'green' : d.summary.completionRate >= 50 ? 'amber' : 'red')),
+    buckets);
   drawList();
 }
 
-function shouldGroup(st) { return !st.person; }
+/* ---------- Bucket layout ---------- */
 
-/* ---------- Grouped by staff member (default view) ---------- */
+const BUCKET_DEFS = [
+  ['hot',      'Overdue 7+ days',  '\u{1F525}', 'red'],
+  ['overdue',  'Overdue 3-6 days', '⚠',    'amber'],
+  ['recent',   'Overdue 1-2 days', '\u{1F4CD}', 'amber'],
+  ['today',    'Due today',        '⏰',    'amber'],
+  ['upcoming', 'Upcoming',         '\u{1F4C5}', 'gray'],
+];
 
-function groupedByStaff(tasks, people) {
+function bucketize(tasks) {
+  const out = { hot: [], overdue: [], recent: [], today: [], upcoming: [] };
+  tasks.forEach((t) => out[t.bucket].push(t));
+  Object.values(out).forEach((arr) => arr.sort((a, b) => a.planned - b.planned));
+  return out;
+}
+
+function bucketSection(id, label, emoji, tone, tasks, contacted, redraw) {
+  const open = state.openBuckets.has(id);
+  const toggle = () => { if (open) state.openBuckets.delete(id); else state.openBuckets.add(id); redraw(); };
+  const head = h('div', { class: `pc-bucket-head pc-bucket-${tone}${open ? ' open' : ''}`, onclick: toggle },
+    h('span', { class: 'disclosure' }, open ? '▾' : '▸'),
+    h('span', { class: 'pc-bucket-label' }, `${emoji} ${label}`),
+    h('span', { class: `pill pill-${tasks.length ? tone : 'gray'}` }, String(tasks.length)));
+  if (!open) return h('section', { class: 'pc-bucket' }, head);
+  if (!tasks.length) return h('section', { class: 'pc-bucket' }, head,
+    h('p', { class: 'empty' }, 'Nothing in this bucket — keep it that way.'));
+
+  // Group within the bucket by person. A task shared by 3 people shows under all 3.
   const byEmail = new Map();
-  tasks.forEach((t) => t.who.forEach((w) => {
-    const g = byEmail.get(w.email) || { email: w.email, name: w.name, overdue: 0, due_today: 0, upcoming: 0, tasks: [] };
-    g[t.status]++;
-    g.tasks.push(t);
-    byEmail.set(w.email, g);
+  tasks.forEach((t) => (t.who.length ? t.who : [{ email: '__unassigned__', name: 'Unassigned' }]).forEach((w) => {
+    const g = byEmail.get(w.email) || { email: w.email, name: w.name, tasks: [] };
+    g.tasks.push(t); byEmail.set(w.email, g);
   }));
-  const groups = [...byEmail.values()].sort((a, b) => b.overdue - a.overdue || (b.due_today) - (a.due_today) || b.tasks.length - a.tasks.length);
-  if (!groups.length) return h('p', { class: 'empty' }, 'Nothing needs follow-up for this filter — nice.');
-  return h('div', { class: 'vs-grid' }, groups.map((g) => staffCard(g)));
+  const groups = [...byEmail.values()].sort((a, b) => b.tasks.length - a.tasks.length);
+
+  return h('section', { class: 'pc-bucket' }, head,
+    h('div', { class: 'pc-bucket-body' }, groups.map((g) => personBlock(g, contacted, redraw))));
 }
 
-function staffCard(g) {
-  const body = h('div', { class: 'vs-drill', hidden: true }, taskList(g.tasks));
-  const toggle = h('button', {
-    type: 'button', class: 'link-btn',
-    onclick: () => { body.hidden = !body.hidden; toggle.textContent = body.hidden ? `Show ${g.tasks.length} →` : 'Hide'; },
-  }, `Show ${g.tasks.length} →`);
-  return h('article', { class: 'vs-card' },
-    h('div', { class: 'vs-head' },
-      h('div', {}, h('h3', {}, h('a', { href: `#person/${encodeURIComponent(g.email)}`, class: 'pc-name' }, g.name))),
-      toggle),
-    h('div', { class: 'vs-tiles' },
-      pill(g.overdue, 'overdue', 'red'), pill(g.due_today, 'due today', 'amber'), pill(g.upcoming, 'upcoming', '')),
-    body);
+function personBlock(g, contacted, redraw) {
+  const un = g.email === '__unassigned__';
+  return h('div', { class: 'pc-person' },
+    h('div', { class: 'pc-person-head' },
+      un ? h('b', { class: 'muted-sm' }, g.name)
+         : h('a', { href: `#person/${encodeURIComponent(g.email)}`, class: 'pc-name' }, g.name),
+      h('span', { class: 'muted-sm' }, `${g.tasks.length} task${g.tasks.length === 1 ? '' : 's'}`)),
+    h('ul', { class: 'pc-task-list' }, g.tasks.map((t) => taskRow(t, g.name, contacted, redraw))));
 }
 
-function pill(n, label, tone) {
-  return h('span', { class: `vs-tile${tone ? ' t-' + tone : ''}` }, h('b', {}, String(n)), h('span', {}, label));
-}
-
-/* ---------- Flat list (one staff selected, or fallback) ---------- */
-
-function flatList(tasks) {
-  if (!tasks.length) return h('p', { class: 'empty' }, 'Nothing needs follow-up for this filter — nice.');
-  return taskList(tasks);
-}
-
-function taskList(tasks) {
-  return h('ul', { class: 'vs-orders' }, tasks.map(taskRow));
-}
-
-function taskRow(t) {
-  const [label, tone] = STATUS_LABEL[t.status] || ['—', 'gray'];
+function taskRow(t, personName, contacted, redraw) {
+  const done = contacted.has(t.id);
+  const ageText = t.status === 'overdue'
+    ? (t.daysOverdue === 0 ? 'overdue today' : `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue`)
+    : t.status === 'due_today' ? 'due today' : `due ${fmtDate(t.planned)}`;
+  const co = t.who.filter((w) => w.name !== personName).map((w) => w.name).join(', ');
   const url = safeUrl(t.url);
-  return h('li', { class: 'vs-order' },
-    h('div', { class: 'vs-order-top' },
-      h('b', {}, t.label || t.key), h('span', { class: `pill pill-${tone}` }, label)),
-    h('div', { class: 'muted-sm' }, `${t.system} · ${t.task}${t.step != null ? ` (step ${t.step + 1})` : ''}`),
-    h('div', { class: 'task-meta' },
-      `Planned ${fmt(t.planned)}`,
-      t.who.length ? ` · ${t.who.map((w) => w.name).join(', ')}` : ' · Unassigned'),
-    url ? h('a', { class: 'task-open', href: url, target: '_blank', rel: 'noopener' }, 'Open row in sheet ↗') : null);
+
+  const contactBtn = h('button', {
+    type: 'button', class: `pc-mark${done ? ' done' : ''}`,
+    'aria-pressed': String(done),
+    onclick: () => {
+      if (done) contacted.delete(t.id); else contacted.add(t.id);
+      saveContacted(contacted); redraw();
+    },
+  }, done ? '✓ Contacted' : 'Mark contacted');
+
+  const copyBtn = h('button', { type: 'button', class: 'ca-copy', title: 'Copy follow-up message',
+    onclick: (ev) => copyFollowup(ev, t, personName) }, '✎ Copy follow-up');
+
+  return h('li', { class: `pc-task${done ? ' pc-task-done' : ''}` },
+    h('div', { class: 'pc-task-main' },
+      h('span', { class: 'pc-task-text' }, t.task || t.label || t.key),
+      url ? h('a', { class: 'ca-task-open', href: url, target: '_blank', rel: 'noopener', title: 'Open in source sheet' }, '↗') : null),
+    h('div', { class: 'pc-task-meta' },
+      h('span', { class: 'ca-task-sys' }, t.system),
+      t.step != null ? h('span', { class: 'pill pill-gray' }, `Step ${t.step + 1}`) : null,
+      t.freq ? h('span', { class: 'pill pill-gray' }, t.freq) : null,
+      h('span', { class: 'muted-sm' }, ageText),
+      co ? h('span', { class: 'muted-sm' }, `shared with ${co}`) : null),
+    h('div', { class: 'pc-task-actions' }, contactBtn, copyBtn));
+}
+
+function copyFollowup(ev, t, personName) {
+  const msg = personName && personName !== 'Unassigned'
+    ? `Hi ${personName}, following up on "${t.task || t.label}" (${t.system}${t.step != null ? `, step ${t.step + 1}` : ''}) — ${t.status === 'overdue' ? `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue` : t.status === 'due_today' ? 'due today' : `due ${fmtDate(t.planned)}`}. Where are we on this?`
+    : `Following up on "${t.task || t.label}" (${t.system}).`;
+  const done = () => {
+    const btn = ev.currentTarget; const prev = btn.textContent;
+    btn.textContent = '✓ Copied'; btn.disabled = true;
+    setTimeout(() => { btn.textContent = prev; btn.disabled = false; }, 1500);
+  };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(msg).then(done).catch(done);
+  else done();
 }
 
 function fmt(v) {
   if (!v) return '—';
   return new Date(v).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+}
+function fmtDate(ms) {
+  if (!ms) return '—';
+  return new Date(ms).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
 }
