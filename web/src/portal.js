@@ -19,6 +19,7 @@ const lazy = {
   checklists: () => import('./checklists.js'),
   messages:   () => import('./messages.js'),
   chatadmin:  () => import('./chatadmin.js'),
+  accesscontrol: () => import('./accesscontrol.js'),
 };
 
 /** Load a page module and call its render function, showing a skeleton while it loads */
@@ -45,21 +46,26 @@ const TYPE_STYLE = {
 };
 
 // Pages inside the portal. The address bar hash picks one (#work, #attendance).
+// Which roles see which of these lives in the Registry's "Portal Access" tab
+// (edit it from #accesscontrol) — data.allowedPages (from the "portal" action)
+// is the list of page ids this signed-in person's role is allowed to see.
 const PAGES = [
   { id: 'systems', label: 'Systems' },
   { id: 'work', label: 'Work' },
   { id: 'board', label: 'Board' },
   { id: 'scores', label: 'Scores' },
-  { id: 'insights', label: 'Insights', notFor: 'Doer' },
+  { id: 'insights', label: 'Insights' },
   { id: 'attendance', label: 'Attendance' },
+  { id: 'accesscontrol', label: 'Access' },
 ];
 
 export function renderPortal(root, data, { onSignOut, session }) {
   const { user } = data;
-  const pages = PAGES.filter((p) => p.notFor !== user.role);
+  const allowed = new Set(data.allowedPages || PAGES.map((p) => p.id));
+  const pages = PAGES.filter((p) => allowed.has(p.id));
   const view = h('div', { class: 'view' });
   const tabs = h('nav', { class: 'tabs', 'aria-label': 'Portal pages' });
-  const ctx = { user, session, onSignOut, systems: data.systems || [], linkButton };
+  const ctx = { user, session, onSignOut, systems: data.systems || [], linkButton, allowed };
 
   root.replaceChildren(
     h('header', { class: 'top' },
@@ -85,21 +91,27 @@ export function renderPortal(root, data, { onSignOut, session }) {
       }, tabLabel(p))));
     };
 
-    if (id === 'checklists' && user.role !== 'Doer') {
+    if (id === 'checklists' && ctx.allowed.has('checklists')) {
       drawTabs('');
       lazyRender(view, 'checklists', 'renderChecklists', [ctx]);
       window.scrollTo(0, 0);
       return;
     }
-    if (id === 'vendors') {
+    if (id === 'vendors' && ctx.allowed.has('vendors')) {
       drawTabs('');
       lazyRender(view, 'vendors', 'renderVendors', [ctx]);
       window.scrollTo(0, 0);
       return;
     }
-    if (id === 'chatadmin' && user.role !== 'Doer') {
+    if (id === 'chatadmin' && ctx.allowed.has('chatadmin')) {
       drawTabs('');
       lazyRender(view, 'chatadmin', 'renderChatAdmin', [ctx]);
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (id === 'accesscontrol' && ctx.allowed.has('accesscontrol')) {
+      drawTabs('accesscontrol');
+      lazyRender(view, 'accesscontrol', 'renderAccessControl', [ctx]);
       window.scrollTo(0, 0);
       return;
     }

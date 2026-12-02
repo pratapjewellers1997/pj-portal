@@ -8,7 +8,11 @@
  * Role "System" (the mis@ automation account) is never allowed to sign in.
  */
 
-var PORTAL_ROLES = ['Admin', 'Owner', 'Manager', 'Doer'];
+// PC (Process Coordinator) and CRM (Customer Relationship Manager) were added
+// Nov 2026 alongside the access-control matrix: they can sign in and see
+// whatever #accesscontrol grants them. Their own dedicated pages (#pc, #crm)
+// come in later phases.
+var PORTAL_ROLES = ['Admin', 'Owner', 'Manager', 'Doer', 'PC', 'CRM'];
 
 function loadPeople_(skipCache) {
   var cache = CacheService.getScriptCache();

@@ -24,6 +24,9 @@
  *   chat text itself lives in Firebase Firestore)
  *   chatAdmin / chatPurge / chatAuditSet / auditChats / auditThread / archiveNow  (ChatAdmin.gs)
  *   social / postNotice / readNotice / removeNotice / giveKudos / removeKudos     (Step 8, Social.gs)
+ *   accessControl / updateAccessMatrix / updatePersonRole / updatePersonActive
+ *   (Step 14, AccessControl.gs: Admin/Owner only — role-to-page matrix in the
+ *   Registry's "Portal Access" tab, and Role/Active edits to the People tab)
  */
 
 function doGet() {
@@ -69,6 +72,10 @@ function doPost(e) {
       case 'thread':       result = actionThread_(req); break;
       case 'sendMessage':  result = actionSendMessage_(req); break;
       case 'unread':       result = actionUnread_(req); break;
+      case 'accessControl':      result = actionAccessControl_(req); break;
+      case 'updateAccessMatrix': result = actionUpdateAccessMatrix_(req); break;
+      case 'updatePersonRole':   result = actionUpdatePersonRole_(req); break;
+      case 'updatePersonActive': result = actionUpdatePersonActive_(req); break;
       default:      throw apiError_('unknown_action');
     }
     var out = json_(result);
@@ -108,7 +115,10 @@ function actionPortal_(req) {
   var email = readSession_(req.session);
   var user = findPerson_(email);
   var portal = buildPortal_(user);
-  return { ok: true, user: user, systems: withActivity_(portal.systems, user), generatedAt: portal.generatedAt };
+  return {
+    ok: true, user: user, systems: withActivity_(portal.systems, user), generatedAt: portal.generatedAt,
+    allowedPages: allowedPagesFor_(user.role)
+  };
 }
 
 /** Adds "last edited" (and, for non-doers, who edited) to every Google Sheet link. */
