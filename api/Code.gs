@@ -20,10 +20,20 @@
  *   karigar {session} -> {ok, items}  (Step 10: items still with karigars)
  *   vendors {session, period} -> {ok, vendors, orders, sources}  (Step 11, Vendors.gs)
  *   checklists / tickChecklist  (Step 12, Checklists.gs: leaving + new joiner checklists)
- *   chatUpload / chatFile / notifyChat / pushRegister / pushUnregister  (Step 13, Chat.gs;
- *   chat text itself lives in Firebase Firestore)
- *   chatAdmin / chatPurge / chatAuditSet / auditChats / auditThread / archiveNow  (ChatAdmin.gs)
  *   social / postNotice / readNotice / removeNotice / giveKudos / removeKudos     (Step 8, Social.gs)
+ *   inbox / thread / sendMessage / unread (Step 13, Messages.gs: Sheets-based in-portal
+ *   messaging — kept, has no frontend page right now; its pattern is reused for ticket
+ *   notification badges in Phase 3)
+ *
+ *   REMOVED Phase 3A (Dec 2026): the Firebase/Firestore chat system's actions
+ *   (chatUpload / chatFile / notifyChat / pushRegister / pushUnregister — Chat.gs;
+ *   chatAdmin / chatPurge / chatAuditSet / auditChats / auditThread / archiveNow —
+ *   ChatAdmin.gs) are disconnected from this router. The frontend chat pages
+ *   (messages.js, firebase.js, chatadmin.js) were deleted. Chat.gs and
+ *   ChatAdmin.gs themselves are kept in the repo (git history + in case chat
+ *   is needed again) but are now dead code as far as the API is concerned.
+ *   The Firestore/Firebase project itself was left alone — only the app's
+ *   use of it was removed.
  *   accessControl / updateAccessMatrix / updatePersonRole / updatePersonActive
  *   (Step 14, AccessControl.gs: Admin/Owner only — role-to-page matrix in the
  *   Registry's "Portal Access" tab, and Role/Active edits to the People tab)
@@ -55,17 +65,8 @@ function doPost(e) {
       case 'vendors':  result = actionVendors_(req); break;
       case 'checklists':    result = actionChecklists_(req); break;
       case 'tickChecklist': result = actionTickChecklist_(req); break;
-      case 'chatUpload':     result = actionChatUpload_(req); break;
-      case 'chatFile':       result = actionChatFile_(req); break;
-      case 'notifyChat':     result = actionNotifyChat_(req); break;
-      case 'pushRegister':   result = actionPushRegister_(req); break;
-      case 'pushUnregister': result = actionPushUnregister_(req); break;
-      case 'chatAdmin':      result = actionChatAdmin_(req); break;
-      case 'chatPurge':      result = actionChatPurge_(req); break;
-      case 'chatAuditSet':   result = actionChatAuditSet_(req); break;
-      case 'auditChats':     result = actionAuditChats_(req); break;
-      case 'auditThread':    result = actionAuditThread_(req); break;
-      case 'archiveNow':     result = actionArchiveNow_(req); break;
+      // Firebase chat actions removed from the router Phase 3A (Dec 2026) — see
+      // the file header. Chat.gs / ChatAdmin.gs are kept but no longer reachable.
       case 'social':       result = actionSocial_(req); break;
       case 'postNotice':   result = actionPostNotice_(req); break;
       case 'readNotice':   result = actionReadNotice_(req); break;

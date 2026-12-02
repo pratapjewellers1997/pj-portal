@@ -663,75 +663,10 @@ table.scores td.sc { text-align: center; min-width: 70px; }
 .cl-start-row .btn-ghost-dark { width: auto; flex: 1 1 140px; margin-top: 0; }
 @media (min-width: 900px) { .cl-list { grid-template-columns: repeat(2, 1fr); align-items: start; } }
 
-/* ---------- Step 13: Messages ---------- */
-.top-msg { position: relative; }
-.msg-badge { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--red); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
-.msg-badge[hidden] { display: none; }
 @media (max-width: 430px) { .top-user .role { display: none; } .top-user { gap: 8px; } }
-.msg-new { margin-bottom: 14px; position: relative; }
-.msg-find { margin: 0; }
-.msg-contacts { margin-top: 8px; }
-.msg-convs .gs-row { align-items: center; }
-.msg-last { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.msg-unread { border-color: var(--gold); background: #FFFCF3; }
-.msg-unread .msg-last { color: var(--ink); font-weight: 600; }
-.msg-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
-.msg-count { background: var(--red); color: #fff; border-radius: 999px; min-width: 20px; padding: 0 6px; font-size: 12px; font-weight: 700; text-align: center; }
-/* The thread page itself never scrolls — it exactly fills the space below the
-   app bar + tabs; only .msg-scroll (the message list) scrolls inside it, so
-   the contact header and the compose box stay in place on screen. */
-.msg-thread-page { display: flex; flex-direction: column; height: calc(100vh - var(--head-h) - var(--tabs-h)); height: calc(100dvh - var(--head-h) - var(--tabs-h)); }
-.msg-thread-page .page-head { flex: 0 0 auto; }
-.msg-thread-page .page-body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; overflow: hidden; padding-bottom: 8px; }
-.msg-scroll { flex: 1 1 auto; overflow-y: auto; min-height: 0; -webkit-overflow-scrolling: touch; }
-.msg-thread { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; }
-.msg-day { align-self: center; font-size: 12px; color: var(--muted); background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; margin: 8px 0 2px; }
-.msg-bubble { max-width: 82%; align-self: flex-start; background: #fff; border: 1px solid var(--line); border-radius: 14px 14px 14px 4px; padding: 7px 11px; }
-.msg-bubble.mine { align-self: flex-end; background: var(--gold-soft); border-color: #E9D9A8; border-radius: 14px 14px 4px 14px; }
-.msg-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; color: var(--ink); }
-.msg-meta { font-size: 11.5px; color: var(--muted); text-align: right; margin-top: 2px; }
-.msg-compose { flex: 0 0 auto; background: var(--cream); padding: 8px 0 calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
-.msg-input { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font: inherit; font-size: 15px; resize: vertical; min-height: 48px; background: #fff; }
-.msg-input:focus { outline: 2px solid var(--gold); border-color: var(--gold); }
-.msg-compose-row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
-/* Chat page: fill the screen like WhatsApp Web.
-   Remove the 1200px cap on page-body/page-head and ensure the inner
-   chat elements stretch to 100% so there are no narrow gutters. */
-.msg-thread-page .page-body { max-width: none; }
-.msg-thread-page .page-head  { max-width: none; }
-.msg-scroll   { width: 100%; }
-.msg-thread   { width: 100%; }
-.msg-compose  { width: 100%; }
 
-/* ---------- Step 13 v2: chat on Firestore ---------- */
-.msg-connect { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
-.msg-gbtn { margin: 10px 0 4px; min-height: 44px; }
-.msg-push { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; background: #FFFCF3; border: 1px solid #E9D9A8; border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; font-size: 14px; }
-.msg-push[hidden] { display: none; }
-.msg-attach { flex: none; width: 42px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: #fff; font-size: 19px; cursor: pointer; }
-.msg-attach:disabled { opacity: .5; cursor: default; }
-.msg-compose-row { gap: 10px; }
-.msg-hint { flex: 1; text-align: center; }
-@media (max-width: 600px) { .msg-hint { visibility: hidden; } }
-.msg-file { margin-bottom: 4px; }
-.msg-img { display: block; max-width: 100%; max-height: 320px; border-radius: 10px; cursor: zoom-in; }
-.msg-thumb { max-height: 200px; image-rendering: auto; }
-.msg-video { display: block; max-width: 100%; max-height: 360px; border-radius: 10px; background: #000; }
-.msg-vid-poster { position: relative; display: inline-block; cursor: pointer; }
-.msg-vid-poster .msg-img { pointer-events: none; }
-.msg-play { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); font-size: 36px; color: #fff; text-shadow: 0 1px 6px rgba(0,0,0,.5); pointer-events: none; }
-.msg-fsize { position: absolute; bottom: 8px; right: 8px; font-size: 11px; color: #fff; background: rgba(0,0,0,.55); border-radius: 4px; padding: 1px 6px; pointer-events: none; }
-.msg-file-btn { border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 8px 12px; font: inherit; font-size: 14px; color: var(--navy); cursor: pointer; text-align: left; }
-.msg-count { font-size: 11px; }
-
-/* ---------- Lightbox (photos & PDFs) ---------- */
-.msg-lb { position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,.88); display: flex; align-items: center; justify-content: center; flex-direction: column; }
-.msg-lb-x { position: absolute; top: 12px; right: 14px; z-index: 10000; background: rgba(255,255,255,.18); border: none; color: #fff; font-size: 22px; width: 40px; height: 40px; border-radius: 50%; cursor: pointer; }
-.msg-lb-img { max-width: 94vw; max-height: 88vh; object-fit: contain; border-radius: 6px; }
-.msg-lb-info { color: rgba(255,255,255,.7); font-size: 13px; margin-top: 8px; }
-.msg-lb-pdf { width: 94vw; height: 88vh; border: none; border-radius: 6px; background: #fff; }
-
-/* ---------- Chat records page ---------- */
+/* ---------- Admin-page table/grid styling (chat admin removed Phase 3A;
+   these classes are now shared by #accesscontrol, #command and #pc) ---------- */
 .ca-box { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; margin-bottom: 14px; }
 .ca-box > p { margin: 6px 0; font-size: 14.5px; }
 .ca-table-wrap { overflow-x: auto; }
@@ -747,8 +682,6 @@ table.scores td.sc { text-align: center; min-width: 70px; }
 .ca-out input[type=text] { min-height: 40px; border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; font: inherit; }
 .ca-danger { min-height: 38px; padding: 0 16px; border-radius: 999px; border: 0; background: var(--red); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
 .ca-danger:disabled { opacity: .5; cursor: default; }
-.msg-audit { background: rgba(201,162,75,.18); border: 1px solid rgba(201,162,75,.5); color: #fff; border-radius: 10px; padding: 8px 12px; font-size: 14px; }
-.msg-audit[hidden] { display: none; }
 .cl-check.saving { opacity: .7; }
 
 /* ---------- Access control (Step 14) ---------- */

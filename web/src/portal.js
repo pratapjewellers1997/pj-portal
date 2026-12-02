@@ -3,7 +3,6 @@ import { loadWork, ymd, skeletonToday, skeletonWork } from './workdata.js';
 // Eagerly loaded: needed on the home screen immediately
 import { karigarLine } from './karigar.js';
 import { checklistLine } from './checklists.js';
-import { messagesButton } from './messages.js';
 import { noticeBoard, kudosWall } from './social.js';
 
 // Lazy-loaded page modules — only fetched when navigated to
@@ -17,8 +16,6 @@ const lazy = {
   search:     () => import('./search.js'),
   vendors:    () => import('./vendors.js'),
   checklists: () => import('./checklists.js'),
-  messages:   () => import('./messages.js'),
-  chatadmin:  () => import('./chatadmin.js'),
   accesscontrol: () => import('./accesscontrol.js'),
   command:    () => import('./command.js'),
   pc:         () => import('./pc.js'),
@@ -78,7 +75,6 @@ export function renderPortal(root, data, { onSignOut, session }) {
         h('div', {}, h('div', { class: 'top-name' }, 'Pratap Jewellers'), h('div', { class: 'top-sub' }, 'Staff portal'))),
       h('div', { class: 'top-user' },
         h('a', { href: '#search', class: 'top-search', 'aria-label': 'Search everything', title: 'Search' }, '🔍'),
-        messagesButton(ctx),
         h('span', { class: `role role-${user.role.toLowerCase()}` }, user.role),
         h('button', { class: 'link-btn', type: 'button', onclick: onSignOut }, 'Sign out'))),
     tabs,
@@ -107,12 +103,6 @@ export function renderPortal(root, data, { onSignOut, session }) {
       window.scrollTo(0, 0);
       return;
     }
-    if (id === 'chatadmin' && ctx.allowed.has('chatadmin')) {
-      drawTabs('');
-      lazyRender(view, 'chatadmin', 'renderChatAdmin', [ctx]);
-      window.scrollTo(0, 0);
-      return;
-    }
     if (id === 'accesscontrol' && ctx.allowed.has('accesscontrol')) {
       drawTabs('accesscontrol');
       lazyRender(view, 'accesscontrol', 'renderAccessControl', [ctx]);
@@ -128,12 +118,6 @@ export function renderPortal(root, data, { onSignOut, session }) {
     if (id === 'pc' && ctx.allowed.has('pc')) {
       drawTabs('pc');
       lazyRender(view, 'pc', 'renderPc', [ctx]);
-      window.scrollTo(0, 0);
-      return;
-    }
-    if (id === 'messages') {
-      drawTabs('');
-      lazyRender(view, 'messages', 'renderMessages', [ctx, decodeURIComponent(location.hash.split('/').slice(1).join('/') || '')]);
       window.scrollTo(0, 0);
       return;
     }

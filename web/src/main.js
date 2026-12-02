@@ -3,11 +3,6 @@ import { callApi, clearInflight } from './api.js';
 import { h } from './dom.js';
 import { renderPortal } from './portal.js';
 import { clearWorkMemo } from './workdata.js';
-// Lazy-load chat connection functions — avoids pulling messages.js (and its
-// Firebase dependency) into the main bundle. Firebase loads only when needed.
-const chatModule = () => import('./messages.js');
-const connectChatAfterLogin = (idToken) => chatModule().then((m) => m.connectChatAfterLogin(idToken)).catch(() => {});
-const disconnectChatOnSignOut = () => chatModule().then((m) => m.disconnectChatOnSignOut()).catch(() => {});
 
 // Flow: sign in with Google -> API checks -> portal session (7 days)
 // -> "portal" call returns this person's systems and links from the Feed.
@@ -41,8 +36,6 @@ const store = {
 function signOut() {
   store.set(SESSION_KEY, null);
   store.set(CACHE_KEY, null);
-  disconnectChatOnSignOut();  // fire-and-forget async cleanup (clears fileUrls, chat state, Firebase auth)
-  localStorage.removeItem('pj_chat_used');
   if (window.google?.accounts?.id) google.accounts.id.disableAutoSelect();
 
   // Clear all module-level caches and state so the next employee gets a clean session
@@ -94,7 +87,6 @@ async function onGoogleCredential(response) {
   try {
     const data = await callApi('login', { idToken: response.credential });
     store.set(SESSION_KEY, data.session);
-    connectChatAfterLogin(response.credential);   // same Google sign-in also opens chat (Firebase)
     await loadPortal(data.session, null);
   } catch (err) {
     renderSignIn(err.message);
@@ -170,11 +162,11 @@ start();
 // ---- Install as an app (Android/desktop Chrome offer a prompt; iPhone uses Share > Add to Home Screen)
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
-  // Tapping a message notification while this tab is already open: the
-  // service worker focuses this tab and tells us where to go. Routing it
-  // here is more reliable than the service worker's own navigate() (not
-  // every browser supports that), and firing 'pj-resumed' wakes the chat
-  // connection, which can have gone stale while this tab sat in the background.
+  // Tapping a notification while this tab is already open: the service
+  // worker focuses this tab and tells us where to go. Routing it here is
+  // more reliable than the service worker's own navigate() (not every
+  // browser supports that). 'pj-resumed' is kept as a general wake signal
+  // for any page that wants to refresh when the tab comes back to front.
   navigator.serviceWorker.addEventListener('message', (e) => {
     if (e.data?.type === 'pj-sw-updated') { location.reload(); return; }
     if (e.data?.type !== 'pj-notification-open') return;

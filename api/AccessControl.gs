@@ -36,8 +36,9 @@ var DEFAULT_ACCESS = [
   { id: 'attendance',    label: 'Attendance',    roles: ['Admin', 'Owner', 'Manager', 'Doer', 'PC', 'CRM'] },
   { id: 'checklists',    label: 'Checklists',    roles: ['Admin', 'Owner', 'Manager'] },
   { id: 'vendors',       label: 'Vendors',       roles: ['Admin', 'Owner', 'Manager', 'Doer', 'PC', 'CRM'] },
-  { id: 'messages',      label: 'Messages',      roles: ['Admin', 'Owner', 'Manager', 'Doer', 'PC', 'CRM'] },
-  { id: 'chatadmin',     label: 'Chat admin',    roles: ['Admin', 'Owner', 'Manager'] },
+  // 'messages' and 'chatadmin' removed Phase 3A along with the chat system.
+  // Any leftover rows for them in the sheet are simply ignored (not deleted —
+  // nothing here ever deletes a sheet row).
   { id: 'accesscontrol', label: 'Access control', roles: ['Admin', 'Owner'] },
   { id: 'command',       label: 'Command center', roles: ['Admin', 'Owner'] },
   { id: 'pc',            label: 'PC dashboard',  roles: ['PC', 'Admin', 'Owner'] },
