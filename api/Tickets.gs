@@ -53,6 +53,40 @@ var STATUSES = ['Open', 'In Progress', 'Resolved', 'Closed'];
 var TICKET_CATEGORIES = ['IT', 'HR', 'Admin', 'Stock', 'Operations'];
 var TICKET_LIMITS = { subject: 150, description: 2000, notes: 1000 };
 
+/**
+ * Suggested subjects per category — shown as a dropdown on the "Raise a
+ * ticket" form so staff don't have to invent wording for common queries.
+ * Not enforced: the form also has an "Other" option that unlocks a free-
+ * text subject, and the server stores whatever came in (capped at
+ * TICKET_LIMITS.subject). Add to these as common queries come up —
+ * no sheet/schema change needed.
+ *
+ * Grouped per category: picking IT in the form narrows the subject
+ * dropdown to the IT list. Categories missing from this map fall back to
+ * the "Other" free-text input.
+ */
+var TICKET_SUBJECT_SUGGESTIONS = {
+  IT: ['Login / password issue', 'Wi-Fi not working', 'Printer not working',
+       'Barcode printer issue', 'Computer not booting', 'Software error',
+       'Email not working', 'ERP / Tally issue', 'CCTV camera issue',
+       'New software or access request'],
+  HR: ['Leave request', 'Attendance correction', 'Salary / payslip query',
+       'Document request (offer letter, ID card)', 'Loan / advance request',
+       'Policy clarification', 'Onboarding / exit formalities'],
+  Admin: ['Office supplies needed', 'Facility maintenance (AC, lights, plumbing)',
+          'Housekeeping request', 'Vehicle / travel booking',
+          'Visitor / courier handling', 'Furniture / fixture issue'],
+  Stock: ['Stock count mismatch', 'HUID / hallmarking issue',
+          'Item not found in system', 'Vendor delivery delay',
+          'Damage or loss reported', 'SKU / tagging correction',
+          'Transfer between showrooms'],
+  Operations: ['Repair delay / follow-up', 'Customer complaint',
+               'Billing / GST issue', 'Gold rate / price update',
+               'Till / cash balance issue', 'Order delay',
+               'URD / old-gold valuation query',
+               'Photo shoot / handover issue']
+};
+
 function ticketHeaders_() {
   var cols = ['Ticket ID', 'Created By', 'Created At', 'Subject', 'Description', 'Priority', 'Status',
               'Assigned To', 'Department', 'Category', 'Last Updated', 'Resolved At', 'Resolution Notes'];
@@ -98,7 +132,7 @@ function actionGetTickets_(req) {
   return {
     ok: true, tickets: list, canManage: canManage,
     priorities: PRIORITIES, statuses: STATUSES, categories: TICKET_CATEGORIES, departments: ticketDepartments_(),
-    people: ticketPeople_()
+    people: ticketPeople_(), subjectSuggestions: TICKET_SUBJECT_SUGGESTIONS
   };
 }
 

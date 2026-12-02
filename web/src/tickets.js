@@ -104,21 +104,46 @@ function select(label, options, value, onChange) {
   return h('label', { class: 'select' }, h('span', {}, label), sel);
 }
 
+const OTHER = '__other__';
+
 function newTicketForm(d, ctx, body) {
-  const subject = h('input', { type: 'text', placeholder: 'Subject', 'aria-label': 'Subject', maxlength: '150' });
-  const description = h('textarea', { placeholder: 'Describe the issue…', 'aria-label': 'Description', rows: '3', maxlength: '2000' });
+  const suggestions = d.subjectSuggestions || {};
   const prioritySel = h('select', { 'aria-label': 'Priority' }, d.priorities.map((p) => h('option', { value: p, selected: p === 'Medium' ? true : null }, p)));
-  const categorySel = h('select', { 'aria-label': 'Category' }, d.categories.map((c) => h('option', { value: c }, c)));
   const deptSel = h('select', { 'aria-label': 'Department' }, d.departments.map((x) => h('option', { value: x }, x)));
+  const description = h('textarea', { placeholder: 'Describe the issue — what happened, when, what you’ve tried…', 'aria-label': 'Description', rows: '3', maxlength: '2000' });
   const msg = h('span', { class: 'muted-sm', role: 'status' });
+
+  // Subject is category-driven: picking a category rebuilds the subject list.
+  // "Other" at the bottom reveals the free-text input (also the fallback for
+  // categories that have no suggestions).
+  const categorySel = h('select', { 'aria-label': 'Category', onchange: () => rebuildSubject() }, d.categories.map((c) => h('option', { value: c }, c)));
+  const subjectSel = h('select', { 'aria-label': 'Subject', onchange: () => toggleOther() });
+  const customSubject = h('input', { type: 'text', placeholder: 'Type your subject…', 'aria-label': 'Subject (other)', maxlength: '150', hidden: true });
+
+  function rebuildSubject() {
+    const list = suggestions[categorySel.value] || [];
+    subjectSel.replaceChildren(
+      h('option', { value: '', disabled: true, selected: true }, 'Choose a subject…'),
+      ...list.map((s) => h('option', { value: s }, s)),
+      h('option', { value: OTHER }, list.length ? '— Other (type your own)' : 'Type your own subject…'));
+    customSubject.hidden = true;
+    customSubject.value = '';
+  }
+  function toggleOther() {
+    customSubject.hidden = subjectSel.value !== OTHER;
+    if (!customSubject.hidden) customSubject.focus();
+  }
+  rebuildSubject(); // seed on first paint
+
   const submit = h('button', {
     type: 'button', class: 'btn-navy-solid',
     onclick: async () => {
-      if (!subject.value.trim()) { msg.textContent = 'Please enter a subject.'; return; }
+      const subject = subjectSel.value === OTHER ? customSubject.value.trim() : subjectSel.value;
+      if (!subject) { msg.textContent = subjectSel.value === OTHER ? 'Please type your subject.' : 'Please choose a subject.'; return; }
       submit.disabled = true; msg.textContent = 'Raising ticket…';
       try {
         await callApi('createTicket', {
-          session: ctx.session, subject: subject.value, description: description.value,
+          session: ctx.session, subject: subject, description: description.value,
           priority: prioritySel.value, category: categorySel.value, department: deptSel.value,
         });
         state.showNew = false;
@@ -126,13 +151,15 @@ function newTicketForm(d, ctx, body) {
       } catch (e) { msg.textContent = errText(e); submit.disabled = false; }
     },
   }, 'Submit');
+
   return h('section', { class: 'ca-box' },
     h('h2', { class: 'section-title' }, 'New ticket'),
     h('div', { class: 'ca-grid' },
-      h('label', { class: 'select', style: 'grid-column: 1 / -1;' }, h('span', {}, 'Subject'), subject),
-      h('label', { class: 'select' }, h('span', {}, 'Priority'), prioritySel),
       h('label', { class: 'select' }, h('span', {}, 'Category'), categorySel),
+      h('label', { class: 'select' }, h('span', {}, 'Priority'), prioritySel),
       h('label', { class: 'select' }, h('span', {}, 'Department'), deptSel)),
+    h('label', { class: 'select' }, h('span', {}, 'Subject'), subjectSel),
+    customSubject,
     h('label', { class: 'select' }, h('span', {}, 'Description'), description),
     h('div', { class: 'ca-row' }, submit, msg));
 }
