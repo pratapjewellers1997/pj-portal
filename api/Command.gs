@@ -1,20 +1,24 @@
 /**
- * PJ Portal API — Admin/Owner Command Center (Phase 1B).
+ * PJ Portal API — Admin/Owner Command Center (Phase 1B, rebuilt).
  *
- * Organisation-wide view: every active person's task health (planned /
- * done / pending / overdue) for a date range, plus a roll-up by the
- * Registry's "Function group" — the closest existing idea to a department
- * (e.g. Orders and repair, Stock and purchase, Sales and customer; set per
- * system on the Systems tab of System Master, same value shown as section
- * headings on the Systems page).
+ * Previously returned counts only. Now returns the actual open tasks too
+ * (with task text, system, planned date, co-doers, source URL) so the
+ * owner/admin can walk up to a specific person and say "what's happening
+ * with order #1234", not "you have 7 pending". Counts are still here —
+ * they're the overview glance — and the task list is what you follow up
+ * from.
  *
- * Reads the same snapshot Work.gs already builds (buildSnapshotLocked_ /
- * loadSnapshot_ / loadHistory_) and the same Feed tab buildPortal_ reads —
- * this file adds no new data source and writes nothing.
+ * Reads the same snapshot Work.gs builds (buildSnapshotLocked_ /
+ * loadSnapshot_ / loadHistory_) and the same Feed tab buildPortal_ reads.
+ * No new data source, nothing written.
  *
- *   command {session, from, to} -> {ok, range, staff, groups, totals, builtAt}
+ *   command {session, from, to} ->
+ *     {ok, range, builtAt, totals, staff, groups, tasks, hotspots}
  *   Admin / Owner only.
  */
+
+var COMMAND_TASK_CAP = 400; // Hard cap on tasks returned in one response
+var HOTSPOT_OVERDUE_DAYS = 7; // Overdue by this many days or more => hotspot
 
 /** command {session, from, to} */
 function actionCommand_(req) {
@@ -26,6 +30,7 @@ function actionCommand_(req) {
     : (loadSnapshot_() || buildSnapshotLocked_(60000) || loadSnapshot_());
   if (!data) throw apiError_('busy');
   var now = Date.now();
+  var dayMs = 24 * 60 * 60 * 1000;
 
   // Same in-range-or-carried-over rule actionWork_ uses, just unfiltered by person.
   var tasks = data.tasks.filter(function (t) {
@@ -38,7 +43,10 @@ function actionCommand_(req) {
     return p.active && PORTAL_ROLES.indexOf(p.role) > -1 && p.accountType !== 'Alias';
   });
   var canonical = {}; // any of a person's emails -> their first (canonical) email
-  people.forEach(function (p) { p.emails.forEach(function (e) { canonical[e] = p.emails[0]; }); });
+  var nameOf = {};
+  people.forEach(function (p) {
+    p.emails.forEach(function (e) { canonical[e] = p.emails[0]; nameOf[e] = p.name; });
+  });
 
   var groupOf = loadSystemGroups_();
   var bucket = function () { return { planned: 0, done: 0, pending: 0, overdue: 0 }; };
@@ -83,9 +91,47 @@ function actionCommand_(req) {
   totals.activeStaff = staff.length;
   totals.staffWithOverdue = staff.filter(function (s) { return s.overdue > 0; }).length;
 
+  // --- Actual task list (new in rebuild) ------------------------------------
+  // The whole point of the rebuild: a flat list of actual open tasks (overdue
+  // + pending) with task text, system, planned date, co-doers, source URL.
+  // Capped so a wide date range doesn't ship a megabyte.
+  var openTasks = [];
+  tasks.forEach(function (t) {
+    if (t.d) return; // only open items are followed up on
+    var overdue = t.p < now;
+    var daysOverdue = overdue ? Math.floor((now - t.p) / dayMs) : 0;
+    var g = (groupOf[t.s] && groupOf[t.s].group) || 'Other';
+    openTasks.push({
+      sys: t.s, system: t.n, source: t.y, key: t.k, label: t.l, task: t.t,
+      freq: t.f || '', step: t.i == null ? null : t.i, planned: t.p,
+      status: overdue ? 'overdue' : 'pending', daysOverdue: daysOverdue, group: g,
+      who: (t.w || []).map(function (e) {
+        var k = canonical[e];
+        return { email: k || e, name: k ? nameOf[e] : e, registered: Boolean(k) };
+      }),
+      url: (data.bases[t.b] || '') + t.u, mark: t.m || ''
+    });
+  });
+  // Oldest overdue first so the capped list keeps what matters most to the owner.
+  openTasks.sort(function (a, b) {
+    var ao = a.status === 'overdue', bo = b.status === 'overdue';
+    if (ao !== bo) return ao ? -1 : 1;
+    return a.planned - b.planned;
+  });
+  var truncated = openTasks.length > COMMAND_TASK_CAP;
+  if (truncated) openTasks = openTasks.slice(0, COMMAND_TASK_CAP);
+
+  // Hotspots: the ">=7 days overdue" shortlist — the owner's "chase today" row.
+  // Picks one task per (person × task) rather than repeating every co-doer so
+  // the list isn't drowned by shared steps.
+  var hotspots = openTasks.filter(function (t) {
+    return t.status === 'overdue' && t.daysOverdue >= HOTSPOT_OVERDUE_DAYS;
+  }).slice(0, 50);
+
   return {
     ok: true, range: { from: range.fromKey, to: range.toKey }, builtAt: data.builtAt,
-    staff: staff, groups: groups, totals: totals
+    totals: totals, staff: staff, groups: groups,
+    tasks: openTasks, hotspots: hotspots, truncated: truncated, taskCap: COMMAND_TASK_CAP
   };
 }
 

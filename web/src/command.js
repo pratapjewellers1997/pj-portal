@@ -1,12 +1,11 @@
-import { h } from './dom.js';
+import { h, safeUrl } from './dom.js';
 import { callApi } from './api.js';
 import { dateBar, presetRange, tile, loadingBox, ERRORS } from './workdata.js';
 
-// Admin/Owner Command Center (Phase 1B): organisation-wide task health —
-// who is active, their task counts (planned/done/pending/overdue) across
-// every FMS, checklist and the Delegation Sheet, and the same rolled up by
-// "Function group" (the Registry's nearest thing to a department). Reads
-// the same snapshot the Work page uses; adds no new data source.
+// Admin/Owner Command Center (Phase 1B, rebuilt): what to follow up on, by
+// whom, with the actual task text — not just counts. Four stacked sections:
+// KPI header, hotspots (chase today), by department (expandable), by person
+// (expandable). Reads the same snapshot the Work page uses.
 
 const SESSION_ERRORS = ['session_expired', 'no_session', 'not_registered', 'inactive'];
 const errText = (e) => ERRORS[e?.message] || (e?.message === 'forbidden'
@@ -15,23 +14,31 @@ const errText = (e) => ERRORS[e?.message] || (e?.message === 'forbidden'
 
 const MEMO_TTL = 10 * 60 * 1000;
 const memo = new Map();
-const state = { ...presetRange('week'), preset: 'week', sort: 'overdue' };
+const state = { ...presetRange('week'), preset: 'week', sort: 'overdue', openPerson: null, openGroup: null };
 
-export function resetCommand() { Object.assign(state, presetRange('week'), { preset: 'week', sort: 'overdue' }); memo.clear(); }
+export function resetCommand() {
+  Object.assign(state, presetRange('week'), { preset: 'week', sort: 'overdue', openPerson: null, openGroup: null });
+  memo.clear();
+}
 
 export function renderCommand(root, ctx) {
   const body = h('div', { class: 'page-body' }, loadingBox('Loading command center…'));
   root.replaceChildren(
     h('section', { class: 'page-head' },
       h('h1', {}, '\u{1F3AF} Command center'),
-      h('p', {}, 'Organisation-wide task health — planned, done, pending and overdue, by person and by function group.'),
+      h('p', {}, 'Who to chase, what to say — open tasks across every FMS, checklist and Delegation.'),
       dateBar(state, (next) => { Object.assign(state, next); renderCommand(root, ctx); })),
     body);
 
   const key = `${state.from}|${state.to}`;
   const cached = memo.get(key);
   const p = (cached && Date.now() - cached.ts < MEMO_TTL) ? cached.p
-    : (() => { const req = callApi('command', { session: ctx.session, from: state.from, to: state.to }).catch((e) => { memo.delete(key); throw e; }); memo.set(key, { p: req, ts: Date.now() }); return req; })();
+    : (() => {
+        const req = callApi('command', { session: ctx.session, from: state.from, to: state.to })
+          .catch((e) => { memo.delete(key); throw e; });
+        memo.set(key, { p: req, ts: Date.now() });
+        return req;
+      })();
 
   p.then((d) => draw(body, d, ctx, () => renderCommand(root, ctx)))
     .catch((e) => body.replaceChildren(h('div', { class: 'notice error' },
@@ -43,74 +50,222 @@ export function renderCommand(root, ctx) {
 
 function draw(body, d, ctx, reload) {
   const t = d.totals;
+  const tasksByPerson = indexBy(d.tasks, true);     // email -> [tasks]
+  const tasksByGroup  = indexByGroup(d.tasks);      // group -> [tasks]
+
   body.replaceChildren(
-    h('p', { class: 'muted-sm' }, `${t.activeStaff} active staff · ${t.staffWithOverdue} with something overdue · data as of ${fmt(d.builtAt)}`),
+    h('p', { class: 'muted-sm' },
+      `${t.activeStaff} active staff · ${t.staffWithOverdue} with something overdue · ${d.tasks.length} open task${d.tasks.length === 1 ? '' : 's'}${d.truncated ? ` (capped at ${d.taskCap} — narrow the date range to see the rest)` : ''} · data as of ${fmt(d.builtAt)}`),
     h('div', { class: 'kpis' },
       tile('Planned', t.planned, '', 'this range'),
       tile('Done', t.done, 'green'),
       tile('Pending', t.pending, t.pending ? 'amber' : ''),
       tile('Overdue', t.overdue, t.overdue ? 'red' : ''),
-      tile('Done rate', t.doneRate == null ? '—' : `${t.doneRate}%`, t.doneRate == null ? '' : t.doneRate >= 75 ? 'green' : t.doneRate >= 50 ? 'amber' : 'red')),
-    groupSection(d.groups),
-    staffSection(d.staff, reload));
+      tile('Done rate', t.doneRate == null ? '—' : `${t.doneRate}%`,
+        t.doneRate == null ? '' : t.doneRate >= 75 ? 'green' : t.doneRate >= 50 ? 'amber' : 'red')),
+    hotspotsSection(d.hotspots),
+    groupSection(d.groups, tasksByGroup, reload),
+    staffSection(d.staff, tasksByPerson, reload));
 }
 
-/* ---------- Department (function group) roll-up ---------- */
+/* ---------- Index helpers ---------- */
 
-function groupSection(groups) {
+// For "by person": each task with N co-doers lands in N entries.
+function indexBy(tasks) {
+  const out = {};
+  tasks.forEach((t) => {
+    (t.who || []).forEach((w) => {
+      if (!w.registered) return;
+      (out[w.email] = out[w.email] || []).push(t);
+    });
+  });
+  return out;
+}
+
+function indexByGroup(tasks) {
+  const out = {};
+  tasks.forEach((t) => { (out[t.group] = out[t.group] || []).push(t); });
+  return out;
+}
+
+/* ---------- Hotspots (chase today) ---------- */
+
+function hotspotsSection(hotspots) {
+  if (!hotspots.length) {
+    return h('section', { class: 'ca-box ca-hotspot-ok' },
+      h('h2', { class: 'section-title' }, '✅ No critical overdue'),
+      h('p', { class: 'muted-sm' }, 'Nothing is overdue by a week or more. Review the by-person drill-down below for shorter-overdue items.'));
+  }
+  // Group hotspots by person so the list reads as "chase Rohan about X, Y; chase Priya about Z".
+  const byPerson = {};
+  hotspots.forEach((t) => {
+    (t.who || []).forEach((w) => {
+      if (!w.registered) return;
+      (byPerson[w.email] = byPerson[w.email] || { name: w.name, email: w.email, tasks: [] }).tasks.push(t);
+    });
+  });
+  const rows = Object.values(byPerson)
+    .sort((a, b) => Math.max(...b.tasks.map((t) => t.daysOverdue)) - Math.max(...a.tasks.map((t) => t.daysOverdue)) || b.tasks.length - a.tasks.length);
+
+  return h('section', { class: 'ca-box ca-hotspot' },
+    h('div', { class: 'ca-row' }, h('h2', { class: 'section-title' }, `\u{1F525} Chase today · ${hotspots.length} task${hotspots.length === 1 ? '' : 's'} overdue 7+ days`)),
+    h('div', { class: 'ca-hotspot-list' }, rows.map(personHotspotBlock)));
+}
+
+function personHotspotBlock(person) {
+  return h('div', { class: 'ca-hotspot-row' },
+    h('div', { class: 'ca-hotspot-who' },
+      h('a', { href: `#person/${encodeURIComponent(person.email)}`, class: 'pc-name' }, person.name),
+      h('span', { class: 'muted-sm' }, `${person.tasks.length} item${person.tasks.length === 1 ? '' : 's'}`)),
+    h('ul', { class: 'ca-task-list' }, person.tasks.map((t) => taskRow(t, { showPerson: false, showFollowup: true, followUpFor: person.name }))));
+}
+
+/* ---------- Department (function group) section ---------- */
+
+function groupSection(groups, tasksByGroup, reload) {
   if (!groups.length) return h('section', { class: 'ca-box' }, h('p', { class: 'empty' }, 'No tasks in this range.'));
   return h('section', { class: 'ca-box' },
     h('h2', { class: 'section-title' }, 'By department (function group)'),
+    h('p', { class: 'muted-sm' }, 'Click a row to see that group’s open tasks.'),
     h('div', { class: 'ca-table-wrap' },
-      h('table', { class: 'ca-table' },
+      h('table', { class: 'ca-table ca-table-click' },
         h('thead', {}, h('tr', {},
-          h('th', { scope: 'col' }, 'Group'), h('th', { scope: 'col' }, 'Planned'), h('th', { scope: 'col' }, 'Done'),
-          h('th', { scope: 'col' }, 'Pending'), h('th', { scope: 'col' }, 'Overdue'), h('th', { scope: 'col' }, 'Done rate'))),
-        h('tbody', {}, groups.map((g) => h('tr', {},
-          h('td', {}, g.group), h('td', {}, String(g.planned)), h('td', {}, String(g.done)),
-          h('td', {}, String(g.pending)),
-          h('td', {}, g.overdue ? h('b', { class: 'num-red' }, String(g.overdue)) : '0'),
-          h('td', {}, g.doneRate == null ? '—' : `${g.doneRate}%`)))))));
+          h('th', { scope: 'col' }, 'Group'),
+          h('th', { scope: 'col', class: 'num' }, 'Planned'),
+          h('th', { scope: 'col', class: 'num' }, 'Done'),
+          h('th', { scope: 'col', class: 'num' }, 'Pending'),
+          h('th', { scope: 'col', class: 'num' }, 'Overdue'),
+          h('th', { scope: 'col', class: 'num' }, 'Done rate'))),
+        h('tbody', {}, groups.flatMap((g) => groupRows(g, tasksByGroup[g.group] || [], reload))))));
 }
 
-/* ---------- Per-staff drill-down ---------- */
+function groupRows(g, groupTasks, reload) {
+  const open = state.openGroup === g.group;
+  const toggle = () => { state.openGroup = open ? null : g.group; reload(); };
+  const main = h('tr', { class: `ca-click ${open ? 'ca-open' : ''}`, onclick: toggle },
+    h('td', {}, h('span', { class: 'disclosure' }, open ? '▾' : '▸'), ' ', g.group),
+    h('td', { class: 'num' }, String(g.planned)),
+    h('td', { class: 'num' }, String(g.done)),
+    h('td', { class: 'num' }, String(g.pending)),
+    h('td', { class: 'num' }, g.overdue ? h('b', { class: 'num-red' }, String(g.overdue)) : '0'),
+    h('td', { class: 'num' }, g.doneRate == null ? '—' : `${g.doneRate}%`));
+  if (!open) return [main];
+  return [main, h('tr', { class: 'ca-expand' }, h('td', { colspan: '6' },
+    groupTasks.length
+      ? h('ul', { class: 'ca-task-list' }, groupTasks.map((t) => taskRow(t, { showPerson: true, showFollowup: false })))
+      : h('p', { class: 'empty' }, 'No open tasks in this group.')))];
+}
+
+/* ---------- By person (expandable) ---------- */
 
 const SORTS = {
   overdue: ['Most overdue', (a, b) => b.overdue - a.overdue || b.planned - a.planned],
-  planned: ['Most tasks', (a, b) => b.planned - a.planned],
-  rate: ['Lowest done rate', (a, b) => (a.doneRate ?? 101) - (b.doneRate ?? 101)],
-  name: ['Name', (a, b) => (a.name || a.email).localeCompare(b.name || b.email)],
+  planned: ['Most tasks',   (a, b) => b.planned - a.planned],
+  rate:    ['Lowest rate',  (a, b) => (a.doneRate ?? 101) - (b.doneRate ?? 101)],
+  name:    ['Name',          (a, b) => (a.name || a.email).localeCompare(b.name || b.email)],
 };
 
-function staffSection(staff, reload) {
+function staffSection(staff, tasksByPerson, reload) {
   const sortSel = h('select', { 'aria-label': 'Sort staff', onchange: (e) => { state.sort = e.target.value; reload(); } },
     Object.entries(SORTS).map(([k, [label]]) => h('option', { value: k, selected: state.sort === k ? true : null }, label)));
   const shown = [...staff].sort(SORTS[state.sort][1]);
   return h('section', { class: 'ca-box' },
     h('div', { class: 'ca-row' }, h('h2', { class: 'section-title' }, 'By person'),
       h('label', { class: 'select' }, h('span', {}, 'Sort'), sortSel)),
+    h('p', { class: 'muted-sm' }, 'Click a row to see what they actually have open.'),
     h('div', { class: 'ca-table-wrap' },
-      h('table', { class: 'ca-table' },
+      h('table', { class: 'ca-table ca-table-click' },
         h('thead', {}, h('tr', {},
-          h('th', { scope: 'col' }, 'Name'), h('th', { scope: 'col' }, 'Role'), h('th', { scope: 'col' }, 'Planned'),
-          h('th', { scope: 'col' }, 'Done'), h('th', { scope: 'col' }, 'Pending'), h('th', { scope: 'col' }, 'Overdue'),
-          h('th', { scope: 'col' }, 'Done rate'))),
-        h('tbody', {}, shown.length ? shown.map(staffRow) : [h('tr', {}, h('td', { colspan: '7' }, h('p', { class: 'empty' }, 'No one has tasks in this range.')))]))));
+          h('th', { scope: 'col' }, 'Name'),
+          h('th', { scope: 'col' }, 'Role'),
+          h('th', { scope: 'col', class: 'num' }, 'Planned'),
+          h('th', { scope: 'col', class: 'num' }, 'Done'),
+          h('th', { scope: 'col', class: 'num' }, 'Pending'),
+          h('th', { scope: 'col', class: 'num' }, 'Overdue'),
+          h('th', { scope: 'col', class: 'num' }, 'Done rate'))),
+        h('tbody', {}, shown.length
+          ? shown.flatMap((s) => staffRows(s, tasksByPerson[s.email] || [], reload))
+          : [h('tr', {}, h('td', { colspan: '7' }, h('p', { class: 'empty' }, 'No one has tasks in this range.')))]))));
 }
 
-function staffRow(s) {
-  return h('tr', {},
-    h('td', {}, h('a', { href: `#person/${encodeURIComponent(s.email)}`, class: 'pc-name' }, s.name || s.email),
+function staffRows(s, personTasks, reload) {
+  const open = state.openPerson === s.email;
+  const toggle = () => { state.openPerson = open ? null : s.email; reload(); };
+  const main = h('tr', { class: `ca-click ${open ? 'ca-open' : ''}`, onclick: toggle },
+    h('td', {}, h('span', { class: 'disclosure' }, open ? '▾' : '▸'), ' ',
+      h('b', {}, s.name || s.email),
       s.designation ? h('div', { class: 'muted-sm' }, s.designation) : null),
     h('td', {}, s.role),
-    h('td', {}, String(s.planned)),
-    h('td', {}, String(s.done)),
-    h('td', {}, String(s.pending)),
-    h('td', {}, s.overdue ? h('b', { class: 'num-red' }, String(s.overdue)) : '0'),
-    h('td', {}, s.doneRate == null ? '—' : `${s.doneRate}%`));
+    h('td', { class: 'num' }, String(s.planned)),
+    h('td', { class: 'num' }, String(s.done)),
+    h('td', { class: 'num' }, String(s.pending)),
+    h('td', { class: 'num' }, s.overdue ? h('b', { class: 'num-red' }, String(s.overdue)) : '0'),
+    h('td', { class: 'num' }, s.doneRate == null ? '—' : `${s.doneRate}%`));
+  if (!open) return [main];
+  const overdue = personTasks.filter((t) => t.status === 'overdue');
+  const pending = personTasks.filter((t) => t.status === 'pending');
+  return [main, h('tr', { class: 'ca-expand' }, h('td', { colspan: '7' },
+    personTasks.length
+      ? h('div', {},
+          h('div', { class: 'ca-row' },
+            h('a', { href: `#person/${encodeURIComponent(s.email)}`, class: 'btn-navy' }, 'Open person page'),
+            h('span', { class: 'muted-sm' }, `${overdue.length} overdue · ${pending.length} pending`)),
+          overdue.length ? h('div', {},
+            h('h4', { class: 'ca-list-head' }, `Overdue (${overdue.length})`),
+            h('ul', { class: 'ca-task-list' }, overdue.map((t) => taskRow(t, { showPerson: false, showFollowup: true, followUpFor: s.name })))) : null,
+          pending.length ? h('div', {},
+            h('h4', { class: 'ca-list-head' }, `Pending (${pending.length})`),
+            h('ul', { class: 'ca-task-list' }, pending.map((t) => taskRow(t, { showPerson: false, showFollowup: false })))) : null)
+      : h('p', { class: 'empty' }, 'No open tasks for this person in this range.')))];
+}
+
+/* ---------- Shared task row ---------- */
+
+function taskRow(t, opts) {
+  opts = opts || {};
+  const stale = t.daysOverdue >= 14 ? 'red' : t.daysOverdue >= 7 ? 'amber' : '';
+  const ageText = t.status === 'overdue'
+    ? (t.daysOverdue === 0 ? 'overdue today' : `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue`)
+    : `due ${fmtDate(t.planned)}`;
+  const coDoers = (t.who || []).filter((w) => w.registered);
+  const names = coDoers.map((w) => w.name).join(', ') || 'unassigned';
+  const openInSheet = t.url ? h('a', { href: safeUrl(t.url), target: '_blank', rel: 'noopener', class: 'ca-task-open', title: 'Open in source sheet' }, '↗') : null;
+  const followUp = opts.showFollowup
+    ? h('button', { type: 'button', class: 'ca-copy', title: 'Copy follow-up message',
+        onclick: (ev) => copyFollowup(ev, t, opts.followUpFor) }, '✎ Copy follow-up')
+    : null;
+
+  return h('li', { class: `ca-task ${stale ? `ca-task-${stale}` : ''}` },
+    h('div', { class: 'ca-task-main' },
+      h('span', { class: 'ca-task-text' }, t.task || t.label || t.key),
+      openInSheet),
+    h('div', { class: 'ca-task-meta' },
+      h('span', { class: 'ca-task-sys' }, t.system),
+      t.step != null ? h('span', { class: 'pill pill-gray' }, `Step ${t.step}`) : null,
+      h('span', { class: `pill pill-${stale || 'amber'}` }, ageText),
+      opts.showPerson ? h('span', {}, `→ ${names}`) : (coDoers.length > 1 ? h('span', { class: 'muted-sm' }, `shared with ${coDoers.filter((w) => w.email !== opts.followUpFor).map((w) => w.name).join(', ') || '—'}`) : null),
+      followUp));
+}
+
+function copyFollowup(ev, t, personName) {
+  const msg = personName
+    ? `Hi ${personName}, following up on "${t.task || t.label}" (${t.system}) — ${t.status === 'overdue' ? `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue` : `due ${fmtDate(t.planned)}`}. Where are we on this?`
+    : `Following up on "${t.task || t.label}" (${t.system}) — ${t.status === 'overdue' ? `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue` : `due ${fmtDate(t.planned)}`}.`;
+  const done = () => {
+    const btn = ev.currentTarget; const prev = btn.textContent;
+    btn.textContent = '✓ Copied'; btn.disabled = true;
+    setTimeout(() => { btn.textContent = prev; btn.disabled = false; }, 1500);
+  };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(msg).then(done).catch(done);
+  else done();
 }
 
 function fmt(iso) {
   if (!iso) return '—';
   return new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+}
+
+function fmtDate(ms) {
+  if (!ms) return '—';
+  return new Date(ms).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
 }

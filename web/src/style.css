@@ -690,8 +690,39 @@ table.scores td.sc { text-align: center; min-width: 70px; }
 .ac-matrix input[type=checkbox] { width: 18px; height: 18px; cursor: pointer; }
 .ac-matrix input[type=checkbox]:disabled { cursor: default; opacity: .5; }
 
-/* ---------- Command center (Phase 1B) ---------- */
+/* ---------- Command center (Phase 1B, rebuilt) ---------- */
 .num-red { color: var(--red); }
+.ca-table .num { text-align: right; white-space: nowrap; }
+.ca-table-click tbody tr.ca-click { cursor: pointer; }
+.ca-table-click tbody tr.ca-click:hover { background: var(--row-hover, #f7f7f9); }
+.ca-table-click tbody tr.ca-open { background: var(--row-hover, #f7f7f9); }
+.disclosure { display: inline-block; width: 1em; color: var(--muted, #888); }
+.ca-expand td { background: #fafafb; padding: 12px 10px; border-bottom: 1px solid #ececf0; }
+.ca-list-head { margin: 10px 0 6px; font-size: 13px; color: var(--muted, #666); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+
+/* Hotspots */
+.ca-hotspot { border-left: 3px solid var(--red); }
+.ca-hotspot-ok { border-left: 3px solid var(--green, #2a9d5b); }
+.ca-hotspot-list { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+.ca-hotspot-row { padding: 8px 10px; border: 1px solid #ececf0; border-radius: 6px; background: #fff; }
+.ca-hotspot-who { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+
+/* Task list rows (shared by hotspots + expanded per-person/per-group) */
+.ca-task-list { list-style: none; padding: 0; margin: 4px 0 0; display: flex; flex-direction: column; gap: 4px; }
+.ca-task { padding: 6px 8px; border-radius: 4px; background: #fff; border: 1px solid #eef0f3; }
+.ca-task-red { border-left: 3px solid var(--red); }
+.ca-task-amber { border-left: 3px solid var(--amber, #c87a00); }
+.ca-task-main { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.ca-task-text { font-size: 14px; }
+.ca-task-open { text-decoration: none; color: var(--muted, #666); font-size: 16px; }
+.ca-task-open:hover { color: var(--navy, #1f3557); }
+.ca-task-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 12px; color: var(--muted, #666); margin-top: 2px; align-items: center; }
+.ca-task-sys { font-weight: 600; color: var(--navy, #1f3557); }
+.ca-copy { background: transparent; border: 1px solid #d0d4da; border-radius: 3px; padding: 2px 6px; font-size: 11px; color: var(--navy, #1f3557); cursor: pointer; }
+.ca-copy:hover { background: #eef1f6; }
+.ca-copy:disabled { opacity: 0.6; cursor: default; }
+
+/* ---------- Tickets (Phase 3B/3C) ---------- */
 
 /* ---------- Tickets (Phase 3B/3C) ---------- */
 .top-tix { position: relative; }
