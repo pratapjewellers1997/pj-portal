@@ -239,12 +239,53 @@ function taskRow(t, opts) {
     h('div', { class: 'ca-task-main' },
       h('span', { class: 'ca-task-text' }, t.task || t.label || t.key),
       openInSheet),
+    // Subject line: who this task is ABOUT (customer / article / order number),
+    // not who's doing it. Comes from t.label (the row's own identifier) + the
+    // unique key, so a doer can see "Priya Shah · REP-00234" before anything
+    // else and know exactly which record they’re opening.
+    (t.label || t.key) ? h('div', { class: 'ca-task-subject' },
+      t.label ? h('b', {}, t.label) : null,
+      t.label && t.key ? h('span', { class: 'muted-sm' }, ` · ${t.key}`) : (t.key ? h('span', { class: 'muted-sm' }, t.key) : null),
+      t.stepStatus ? h('span', { class: 'pill pill-gray' }, t.stepStatus) : null) : null,
+    detailsLine(t.details),                             // customer type, product, order, vendor, delivery...
     h('div', { class: 'ca-task-meta' },
       h('span', { class: 'ca-task-sys' }, t.system),
       t.step != null ? h('span', { class: 'pill pill-gray' }, `Step ${t.step}`) : null,
+      t.rev != null && t.rev > 0 ? h('span', { class: 'pill pill-amber' }, `Revised ${t.rev}×`) : null,
       h('span', { class: `pill pill-${stale || 'amber'}` }, ageText),
       opts.showPerson ? h('span', {}, `→ ${names}`) : (coDoers.length > 1 ? h('span', { class: 'muted-sm' }, `shared with ${coDoers.filter((w) => w.email !== opts.followUpFor).map((w) => w.name).join(', ') || '—'}`) : null),
       followUp));
+}
+
+// Pretty-print the attribute bag (data.items[.].a from Work.gs) as a compact
+// details line. Shows the handful of fields that actually matter per record:
+// customer type, product, order number, vendor, delivery info, enquiry-for,
+// kaarigar, delivery type, number of pieces. Keeps labels short and skips
+// empty values. The bag's raw keys are all lowercase (parseFms_ sets them).
+function detailsLine(a) {
+  if (!a) return null;
+  const pick = (key, label) => a[key] ? h('span', { class: 'ca-task-detail' },
+    h('span', { class: 'ca-task-detail-k' }, `${label}:`),
+    h('span', { class: 'ca-task-detail-v' }, ` ${a[key]}`)) : null;
+  const parts = [
+    pick('enquiry for', 'For'),
+    pick('customer type', 'Customer'),
+    pick('product name', 'Item'),
+    pick('order number', 'Order #'),
+    pick('confirmed vendor', 'Vendor'),
+    pick('vendor name', 'Vendor'),
+    pick('kaarigar name', 'Karigar'),
+    pick('handled by', 'Handled by'),
+    pick('assign to', 'Assigned'),
+    pick('delivery type', 'Delivery'),
+    pick('delivery time', 'Promised'),
+    pick('extended delivery time', 'Extended'),
+    pick('extended date', 'Extended'),
+    pick('number of pieces', 'Pieces'),
+    pick('via', 'Via'),
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  return h('div', { class: 'ca-task-details' }, parts);
 }
 
 function copyFollowup(ev, t, personName) {

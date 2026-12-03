@@ -302,6 +302,55 @@ function actionCrmDashboard_(req) {
   };
 }
 
+/**
+ * One-time (or repeatable) introspection: read the first tab of each CRM
+ * source spreadsheet by its Script-Property-configured ID and return its
+ * headers + first SAMPLE_ROWS rows. Rohan runs this once from the frontend
+ * (Admin/Owner only) so the exact column layout of NBD / Walk-In Enquiry /
+ * MECA is visible without opening each sheet by hand — then the real
+ * per-sheet CRM views can be built against those actual columns.
+ *
+ * Script Properties expected (set once from the Apps Script editor):
+ *   CRM_NBD_ID     — the NBD spreadsheet ID
+ *   CRM_WALKIN_ID  — the Walk-In Enquiry spreadsheet ID
+ *   CRM_MECA_ID    — the MECA spreadsheet ID
+ * Any missing property returns { missing: true } for that stream so the
+ * UI can prompt Rohan to fill it in without the whole call failing.
+ *
+ *   crmIntrospect {session, sampleRows?} ->
+ *     {ok, sheets: { nbd: {...}, walkin: {...}, meca: {...} }}
+ */
+function actionCrmIntrospect_(req) {
+  var user = findPerson_(readSession_(req.session));
+  if (user.role !== 'Admin' && user.role !== 'Owner') throw apiError_('forbidden');
+  var n = Math.max(1, Math.min(20, Number(req.sampleRows) || 5));
+  var defs = [
+    { key: 'nbd',    propName: 'CRM_NBD_ID',    label: 'NBD' },
+    { key: 'walkin', propName: 'CRM_WALKIN_ID', label: 'Walk-In Enquiry' },
+    { key: 'meca',   propName: 'CRM_MECA_ID',   label: 'MECA' }
+  ];
+  var out = {};
+  defs.forEach(function (d) {
+    var id = cfg_(d.propName);
+    if (!id) { out[d.key] = { label: d.label, missing: true, propName: d.propName }; return; }
+    try {
+      var ss = SpreadsheetApp.openById(id);
+      out[d.key] = {
+        label: d.label, id: id, name: ss.getName(),
+        tabs: ss.getSheets().map(function (sh) {
+          var lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
+          var header = lastRow > 0 && lastCol > 0 ? sh.getRange(1, 1, 1, lastCol).getDisplayValues()[0] : [];
+          var sample = lastRow > 1 ? sh.getRange(2, 1, Math.min(n, lastRow - 1), lastCol).getDisplayValues() : [];
+          return { tab: sh.getName(), rows: lastRow, cols: lastCol, header: header, sample: sample };
+        })
+      };
+    } catch (e) {
+      out[d.key] = { label: d.label, id: id, error: String(e && e.message || e) };
+    }
+  });
+  return { ok: true, sheets: out, sampleRows: n };
+}
+
 function streamStats_(list) {
   var overdue = list.filter(function (t) { return t.status === 'overdue'; }).length;
   var emails = {};

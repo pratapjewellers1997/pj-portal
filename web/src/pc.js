@@ -218,6 +218,12 @@ function taskRow(t, personName, contacted, redraw) {
     h('div', { class: 'pc-task-main' },
       h('span', { class: 'pc-task-text' }, t.task || t.label || t.key),
       url ? h('a', { class: 'ca-task-open', href: url, target: '_blank', rel: 'noopener', title: 'Open in source sheet' }, '↗') : null),
+    // Subject row: who/what this task is about (customer name/article + unique key).
+    (t.label || t.key) ? h('div', { class: 'ca-task-subject' },
+      t.label ? h('b', {}, t.label) : null,
+      t.label && t.key ? h('span', { class: 'muted-sm' }, ` · ${t.key}`) : (t.key ? h('span', { class: 'muted-sm' }, t.key) : null),
+      t.stepStatus ? h('span', { class: 'pill pill-gray' }, t.stepStatus) : null) : null,
+    detailsLine(t.details),
     h('div', { class: 'pc-task-meta' },
       h('span', { class: 'ca-task-sys' }, t.system),
       t.step != null ? h('span', { class: 'pill pill-gray' }, `Step ${t.step + 1}`) : null,
@@ -225,6 +231,25 @@ function taskRow(t, personName, contacted, redraw) {
       h('span', { class: 'muted-sm' }, ageText),
       co ? h('span', { class: 'muted-sm' }, `shared with ${co}`) : null),
     h('div', { class: 'pc-task-actions' }, contactBtn, copyBtn));
+}
+
+function detailsLine(a) {
+  if (!a) return null;
+  const pick = (key, label) => a[key] ? h('span', { class: 'ca-task-detail' },
+    h('span', { class: 'ca-task-detail-k' }, `${label}:`),
+    h('span', { class: 'ca-task-detail-v' }, ` ${a[key]}`)) : null;
+  const parts = [
+    pick('enquiry for', 'For'), pick('customer type', 'Customer'),
+    pick('product name', 'Item'), pick('order number', 'Order #'),
+    pick('confirmed vendor', 'Vendor'), pick('vendor name', 'Vendor'),
+    pick('kaarigar name', 'Karigar'), pick('handled by', 'Handled by'),
+    pick('assign to', 'Assigned'), pick('delivery type', 'Delivery'),
+    pick('delivery time', 'Promised'), pick('extended delivery time', 'Extended'),
+    pick('extended date', 'Extended'), pick('number of pieces', 'Pieces'),
+    pick('via', 'Via'),
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  return h('div', { class: 'ca-task-details' }, parts);
 }
 
 function copyFollowup(ev, t, personName) {

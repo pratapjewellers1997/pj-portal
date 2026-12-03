@@ -105,6 +105,7 @@ function doPost(e) {
       case 'updateLead':      result = actionUpdateLead_(req); break;
       case 'addLeadActivity': result = actionAddLeadActivity_(req); break;
       case 'crmDashboard':    result = actionCrmDashboard_(req); break;
+      case 'crmIntrospect':   result = actionCrmIntrospect_(req); break;
       default:      throw apiError_('unknown_action');
     }
     var out = json_(result);

@@ -1212,7 +1212,7 @@ function parseDelegation_(src, book, names, cutoff, horizon) {
     if (!done && due > horizon) continue;
     out.push({ s: src.sysId, n: src.system, y: 'Delegation', k: String(row[cId] || r + 1), l: String(row[cS] || ''),
                t: String(row[cT]).trim(), p: due, a: null, d: done, o: done ? (Number(row[cR]) || 0) === 0 : null,
-               w: resolveNames_(row[cN], names), u: r + 1 });
+               w: resolveNames_(row[cN], names), u: r + 1, rev: Number(row[cR]) || 0 });
   }
   return out;
 }

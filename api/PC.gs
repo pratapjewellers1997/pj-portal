@@ -56,11 +56,17 @@ function actionPcDashboard_(req) {
     if (t.d) { done++; return; }
     var status = t.p < now ? 'overdue' : (dateKey_(t.p) === todayKey ? 'due_today' : 'upcoming');
     if (status === 'overdue') overdue++; else if (status === 'due_today') dueToday++; else upcoming++;
+    // Per-row context the PC needs to actually brief the doer: customer, product,
+    // order number, vendor, etc. parseFms_/parseChecklist_ have already built this
+    // into data.items keyed by sysId|uniqueKey; we just forward it per task.
+    var ctx = (data.items || {})[t.s + '|' + t.k];
     tasks.push({
       sys: t.s, system: t.n, source: t.y, key: t.k, label: t.l, task: t.t, freq: t.f || '',
       step: t.i == null ? null : t.i, planned: t.p, status: status,
       who: (t.w || []).map(function (e) { return { email: e, name: nameOf[e] || e }; }),
-      url: (data.bases[t.b] || '') + t.u
+      url: (data.bases[t.b] || '') + t.u,
+      details: (ctx && ctx.a) ? ctx.a : null,
+      stepStatus: t.v || null
     });
   });
   tasks.sort(function (a, b) {

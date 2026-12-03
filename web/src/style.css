@@ -721,6 +721,11 @@ table.scores td.sc { text-align: center; min-width: 70px; }
 .ca-copy { background: transparent; border: 1px solid #d0d4da; border-radius: 3px; padding: 2px 6px; font-size: 11px; color: var(--navy, #1f3557); cursor: pointer; }
 .ca-copy:hover { background: #eef1f6; }
 .ca-copy:disabled { opacity: 0.6; cursor: default; }
+/* Subject line + attribute-bag details line (shared by Command and PC) */
+.ca-task-subject { margin-top: 2px; font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.ca-task-details { margin-top: 3px; font-size: 12px; color: var(--muted, #555); display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.ca-task-detail-k { color: var(--muted, #888); }
+.ca-task-detail-v { color: var(--text, #222); }
 
 /* ---------- PC dashboard (Phase 2, rebuilt) ---------- */
 .pc-filters { margin-bottom: 8px; }

@@ -92,8 +92,13 @@ function actionCommand_(req) {
   totals.staffWithOverdue = staff.filter(function (s) { return s.overdue > 0; }).length;
 
   // --- Actual task list (new in rebuild) ------------------------------------
-  // The whole point of the rebuild: a flat list of actual open tasks (overdue
-  // + pending) with task text, system, planned date, co-doers, source URL.
+  // Flat list of open tasks (overdue + pending) with task text, system,
+  // planned date, co-doers, source URL, plus the per-row CONTEXT a doer
+  // actually needs to act: customer, product, phone-via-attrs, order
+  // number, vendor, delivery time, revision count etc. The context comes
+  // from data.items — the attribute bag parseFms_/parseChecklist_ already
+  // build per (sysId|key). For Delegation we also carry the revision count
+  // (added as t.rev by parseDelegation_ in Work.gs).
   // Capped so a wide date range doesn't ship a megabyte.
   var openTasks = [];
   tasks.forEach(function (t) {
@@ -101,6 +106,8 @@ function actionCommand_(req) {
     var overdue = t.p < now;
     var daysOverdue = overdue ? Math.floor((now - t.p) / dayMs) : 0;
     var g = (groupOf[t.s] && groupOf[t.s].group) || 'Other';
+    var itemKey = t.s + '|' + t.k;
+    var ctx = (data.items || {})[itemKey];
     openTasks.push({
       sys: t.s, system: t.n, source: t.y, key: t.k, label: t.l, task: t.t,
       freq: t.f || '', step: t.i == null ? null : t.i, planned: t.p,
@@ -109,7 +116,10 @@ function actionCommand_(req) {
         var k = canonical[e];
         return { email: k || e, name: k ? nameOf[e] : e, registered: Boolean(k) };
       }),
-      url: (data.bases[t.b] || '') + t.u, mark: t.m || ''
+      url: (data.bases[t.b] || '') + t.u, mark: t.m || '',
+      details: (ctx && ctx.a) ? ctx.a : null,                     // {customer type, product name, order number, ...}
+      rev: (typeof t.rev === 'number') ? t.rev : null,            // Delegation: revision count
+      stepStatus: t.v || null                                      // FMS: 20-char status/yes-no answer, if any
     });
   });
   // Oldest overdue first so the capped list keeps what matters most to the owner.

@@ -156,7 +156,66 @@ function drawOverview(body, dash, leads, ctx, root, goto) {
     // Stream highlights (top 3 overdue per stream that exists)
     streamHighlights(dash, 'enquiry', 'Walk-in Enquiry', goto),
     streamHighlights(dash, 'nbd', 'NBD', goto),
-    streamHighlights(dash, 'meca', 'MECA', goto));
+    streamHighlights(dash, 'meca', 'MECA', goto),
+
+    // Admin-only: inspect the raw CRM sheets so the per-sheet views can be
+    // built against their real columns, not a guess.
+    ctx.user && (ctx.user.role === 'Admin' || ctx.user.role === 'Owner')
+      ? introspectSection(ctx) : null);
+}
+
+function introspectSection(ctx) {
+  const out = h('div', {});
+  const msg = h('span', { class: 'muted-sm', role: 'status' });
+  const runBtn = h('button', {
+    type: 'button', class: 'btn-navy',
+    onclick: async () => {
+      runBtn.disabled = true; msg.textContent = 'Reading sheets…';
+      try {
+        const d = await callApi('crmIntrospect', { session: ctx.session, sampleRows: 5 });
+        out.replaceChildren(renderIntrospect(d));
+        msg.textContent = '';
+      } catch (e) { msg.textContent = errText(e); }
+      finally { runBtn.disabled = false; }
+    },
+  }, 'Inspect NBD / Walk-In / MECA sheets');
+  return h('section', { class: 'ca-box' },
+    h('h2', { class: 'section-title' }, 'CRM sheet introspection (Admin)'),
+    h('p', { class: 'muted-sm' }, 'Reads headers + first 5 rows of each configured CRM sheet so the per-sheet views can be wired to their real columns. Needs Script Properties CRM_NBD_ID / CRM_WALKIN_ID / CRM_MECA_ID set in the Apps Script editor.'),
+    h('div', { class: 'ca-row' }, runBtn, msg),
+    out);
+}
+
+function renderIntrospect(d) {
+  const sheetBlocks = Object.keys(d.sheets).map((k) => {
+    const s = d.sheets[k];
+    if (s.missing) {
+      return h('div', { class: 'notice' },
+        h('b', {}, s.label),
+        h('p', {}, `Not configured — set Script Property ${s.propName} in the Apps Script editor to the spreadsheet ID.`));
+    }
+    if (s.error) {
+      return h('div', { class: 'notice error' },
+        h('b', {}, s.label),
+        h('p', {}, `Error: ${s.error}`));
+    }
+    const tabBlocks = s.tabs.map((tab) => {
+      const headerRow = h('tr', {}, tab.header.map((hd, i) => h('th', {}, hd || `(col ${i + 1})`)));
+      const bodyRows = tab.sample.length
+        ? tab.sample.map((row) => h('tr', {}, row.map((cell) => h('td', {}, String(cell || '').slice(0, 80)))))
+        : [h('tr', {}, h('td', { colspan: String(tab.cols || 1) }, h('p', { class: 'empty' }, '(no data rows)')))];
+      return h('div', { class: 'ca-box' },
+        h('h3', { class: 'section-title' }, `${tab.tab}  (${tab.rows} rows × ${tab.cols} cols)`),
+        h('div', { class: 'ca-table-wrap' },
+          h('table', { class: 'ca-table' },
+            h('thead', {}, headerRow),
+            h('tbody', {}, bodyRows))));
+    });
+    return h('details', { open: true, class: 'ca-box' },
+      h('summary', {}, h('b', {}, s.label), ` — ${s.name} · ${s.tabs.length} tab${s.tabs.length === 1 ? '' : 's'}`),
+      tabBlocks);
+  });
+  return h('div', {}, sheetBlocks);
 }
 
 function recentLeadsSection(leads, goto) {
