@@ -158,9 +158,10 @@ function drawOverview(body, dash, leads, ctx, root, goto) {
     streamHighlights(dash, 'nbd', 'NBD', goto),
     streamHighlights(dash, 'meca', 'MECA', goto),
 
-    // Admin-only: inspect the raw CRM sheets so the per-sheet views can be
-    // built against their real columns, not a guess.
-    ctx.user && (ctx.user.role === 'Admin' || ctx.user.role === 'Owner')
+    // Anyone with the CRM page already has the role to inspect (same gate
+    // the backend uses) — read-only, surfaces exactly what the configured
+    // sheets contain.
+    ctx.user && ['Admin', 'Owner', 'Manager', 'CRM'].indexOf(ctx.user.role) > -1
       ? introspectSection(ctx) : null);
 }
 

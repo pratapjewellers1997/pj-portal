@@ -63,9 +63,11 @@ function draw(body, d, ctx, reload) {
       tile('Overdue', t.overdue, t.overdue ? 'red' : ''),
       tile('Done rate', t.doneRate == null ? '—' : `${t.doneRate}%`,
         t.doneRate == null ? '' : t.doneRate >= 75 ? 'green' : t.doneRate >= 50 ? 'amber' : 'red')),
-    hotspotsSection(d.hotspots),
-    groupSection(d.groups, tasksByGroup, reload),
-    staffSection(d.staff, tasksByPerson, reload));
+    // By-person moved to the top (replaced the Hotspots/Chase-today section, per
+    // Rohan's call — hotspots were a derived view of the overdue-7+-days subset
+    // and the by-person expandable rows cover that same ground with more context).
+    staffSection(d.staff, tasksByPerson, reload),
+    groupSection(d.groups, tasksByGroup, reload));
 }
 
 /* ---------- Index helpers ---------- */
@@ -86,38 +88,6 @@ function indexByGroup(tasks) {
   const out = {};
   tasks.forEach((t) => { (out[t.group] = out[t.group] || []).push(t); });
   return out;
-}
-
-/* ---------- Hotspots (chase today) ---------- */
-
-function hotspotsSection(hotspots) {
-  if (!hotspots.length) {
-    return h('section', { class: 'ca-box ca-hotspot-ok' },
-      h('h2', { class: 'section-title' }, '✅ No critical overdue'),
-      h('p', { class: 'muted-sm' }, 'Nothing is overdue by a week or more. Review the by-person drill-down below for shorter-overdue items.'));
-  }
-  // Group hotspots by person so the list reads as "chase Rohan about X, Y; chase Priya about Z".
-  const byPerson = {};
-  hotspots.forEach((t) => {
-    (t.who || []).forEach((w) => {
-      if (!w.registered) return;
-      (byPerson[w.email] = byPerson[w.email] || { name: w.name, email: w.email, tasks: [] }).tasks.push(t);
-    });
-  });
-  const rows = Object.values(byPerson)
-    .sort((a, b) => Math.max(...b.tasks.map((t) => t.daysOverdue)) - Math.max(...a.tasks.map((t) => t.daysOverdue)) || b.tasks.length - a.tasks.length);
-
-  return h('section', { class: 'ca-box ca-hotspot' },
-    h('div', { class: 'ca-row' }, h('h2', { class: 'section-title' }, `\u{1F525} Chase today · ${hotspots.length} task${hotspots.length === 1 ? '' : 's'} overdue 7+ days`)),
-    h('div', { class: 'ca-hotspot-list' }, rows.map(personHotspotBlock)));
-}
-
-function personHotspotBlock(person) {
-  return h('div', { class: 'ca-hotspot-row' },
-    h('div', { class: 'ca-hotspot-who' },
-      h('a', { href: `#person/${encodeURIComponent(person.email)}`, class: 'pc-name' }, person.name),
-      h('span', { class: 'muted-sm' }, `${person.tasks.length} item${person.tasks.length === 1 ? '' : 's'}`)),
-    h('ul', { class: 'ca-task-list' }, person.tasks.map((t) => taskRow(t, { showPerson: false, showFollowup: true, followUpFor: person.name }))));
 }
 
 /* ---------- Department (function group) section ---------- */
@@ -289,9 +259,7 @@ function detailsLine(a) {
 }
 
 function copyFollowup(ev, t, personName) {
-  const msg = personName
-    ? `Hi ${personName}, following up on "${t.task || t.label}" (${t.system}) — ${t.status === 'overdue' ? `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue` : `due ${fmtDate(t.planned)}`}. Where are we on this?`
-    : `Following up on "${t.task || t.label}" (${t.system}) — ${t.status === 'overdue' ? `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue` : `due ${fmtDate(t.planned)}`}.`;
+  const msg = buildFollowupMessage(t, personName);
   const done = () => {
     const btn = ev.currentTarget; const prev = btn.textContent;
     btn.textContent = '✓ Copied'; btn.disabled = true;
@@ -299,6 +267,43 @@ function copyFollowup(ev, t, personName) {
   };
   if (navigator.clipboard?.writeText) navigator.clipboard.writeText(msg).then(done).catch(done);
   else done();
+}
+
+/**
+ * Builds the follow-up message. Includes every piece of context the row
+ * actually carries — so the receiver sees the task, which record it’s
+ * about (customer + unique key), the system + step, the attribute-bag
+ * details (item, order #, vendor, delivery date, etc.), the age and
+ * revision count — instead of just "following up on step 2".
+ */
+function buildFollowupMessage(t, personName) {
+  const greeting = personName ? `Hi ${personName},` : '';
+  const action = `following up on "${t.task || t.label || t.key}"`;
+  const subject = t.label ? ` for ${t.label}${t.key ? ` (${t.key})` : ''}` : (t.key ? ` on ${t.key}` : '');
+  const sys = ` in ${t.system}${t.step != null ? `, step ${t.step + 1}` : ''}`;
+  const age = t.status === 'overdue'
+    ? ` — ${t.daysOverdue === 0 ? 'overdue today' : `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue`}`
+    : ` — due ${fmtDate(t.planned)}`;
+  const rev = t.rev && t.rev > 0 ? `, revised ${t.rev}× already` : '';
+  const stat = t.stepStatus ? ` (current status: ${t.stepStatus})` : '';
+  const detailLine = detailsForMessage(t.details);
+  return `${greeting}${greeting ? ' ' : ''}${action}${subject}${sys}${age}${rev}${stat}.${detailLine ? `\n${detailLine}` : ''}\nWhere are we on this?`;
+}
+
+function detailsForMessage(a) {
+  if (!a) return '';
+  const order = ['enquiry for', 'customer type', 'product name', 'order number',
+                 'confirmed vendor', 'vendor name', 'kaarigar name', 'handled by',
+                 'assign to', 'delivery type', 'delivery time',
+                 'extended delivery time', 'extended date', 'number of pieces', 'via'];
+  const labels = { 'enquiry for': 'For', 'customer type': 'Customer', 'product name': 'Item',
+                   'order number': 'Order #', 'confirmed vendor': 'Vendor', 'vendor name': 'Vendor',
+                   'kaarigar name': 'Karigar', 'handled by': 'Handled by', 'assign to': 'Assigned',
+                   'delivery type': 'Delivery', 'delivery time': 'Promised',
+                   'extended delivery time': 'Extended', 'extended date': 'Extended',
+                   'number of pieces': 'Pieces', 'via': 'Via' };
+  const parts = order.filter((k) => a[k]).map((k) => `${labels[k]}: ${a[k]}`);
+  return parts.length ? `Details — ${parts.join(' · ')}` : '';
 }
 
 function fmt(iso) {

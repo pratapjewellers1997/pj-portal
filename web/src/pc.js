@@ -253,9 +253,7 @@ function detailsLine(a) {
 }
 
 function copyFollowup(ev, t, personName) {
-  const msg = personName && personName !== 'Unassigned'
-    ? `Hi ${personName}, following up on "${t.task || t.label}" (${t.system}${t.step != null ? `, step ${t.step + 1}` : ''}) — ${t.status === 'overdue' ? `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue` : t.status === 'due_today' ? 'due today' : `due ${fmtDate(t.planned)}`}. Where are we on this?`
-    : `Following up on "${t.task || t.label}" (${t.system}).`;
+  const msg = buildFollowupMessage(t, personName);
   const done = () => {
     const btn = ev.currentTarget; const prev = btn.textContent;
     btn.textContent = '✓ Copied'; btn.disabled = true;
@@ -263,6 +261,41 @@ function copyFollowup(ev, t, personName) {
   };
   if (navigator.clipboard?.writeText) navigator.clipboard.writeText(msg).then(done).catch(done);
   else done();
+}
+
+// Builds a complete follow-up message with every piece of context on the
+// row — subject, system+step, age, revision count, status, and all the
+// attribute-bag details (item/customer/vendor/order/delivery). Mirrors
+// command.js so Command and PC produce identical messages.
+function buildFollowupMessage(t, personName) {
+  const useName = personName && personName !== 'Unassigned';
+  const greeting = useName ? `Hi ${personName}, ` : '';
+  const action = `following up on "${t.task || t.label || t.key}"`;
+  const subject = t.label ? ` for ${t.label}${t.key ? ` (${t.key})` : ''}` : (t.key ? ` on ${t.key}` : '');
+  const sys = ` in ${t.system}${t.step != null ? `, step ${t.step + 1}` : ''}`;
+  const age = t.status === 'overdue'
+    ? ` — ${t.daysOverdue === 0 ? 'overdue today' : `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue`}`
+    : t.status === 'due_today' ? ' — due today' : ` — due ${fmtDate(t.planned)}`;
+  const rev = t.rev && t.rev > 0 ? `, revised ${t.rev}× already` : '';
+  const stat = t.stepStatus ? ` (current status: ${t.stepStatus})` : '';
+  const detailLine = detailsForMessage(t.details);
+  return `${greeting}${action}${subject}${sys}${age}${rev}${stat}.${detailLine ? `\n${detailLine}` : ''}\nWhere are we on this?`;
+}
+
+function detailsForMessage(a) {
+  if (!a) return '';
+  const order = ['enquiry for', 'customer type', 'product name', 'order number',
+                 'confirmed vendor', 'vendor name', 'kaarigar name', 'handled by',
+                 'assign to', 'delivery type', 'delivery time',
+                 'extended delivery time', 'extended date', 'number of pieces', 'via'];
+  const labels = { 'enquiry for': 'For', 'customer type': 'Customer', 'product name': 'Item',
+                   'order number': 'Order #', 'confirmed vendor': 'Vendor', 'vendor name': 'Vendor',
+                   'kaarigar name': 'Karigar', 'handled by': 'Handled by', 'assign to': 'Assigned',
+                   'delivery type': 'Delivery', 'delivery time': 'Promised',
+                   'extended delivery time': 'Extended', 'extended date': 'Extended',
+                   'number of pieces': 'Pieces', 'via': 'Via' };
+  const parts = order.filter((k) => a[k]).map((k) => `${labels[k]}: ${a[k]}`);
+  return parts.length ? `Details — ${parts.join(' · ')}` : '';
 }
 
 function fmt(v) {

@@ -321,8 +321,13 @@ function actionCrmDashboard_(req) {
  *     {ok, sheets: { nbd: {...}, walkin: {...}, meca: {...} }}
  */
 function actionCrmIntrospect_(req) {
+  // Widened from Admin/Owner only to the full CRM-page audience (Admin,
+  // Owner, Manager, CRM) — introspection is read-only, the user is already
+  // past the Portal Access matrix for #crm, and gating narrower was
+  // leaving the "Inspect" button invisible for roles who had the CRM
+  // page itself.
   var user = findPerson_(readSession_(req.session));
-  if (user.role !== 'Admin' && user.role !== 'Owner') throw apiError_('forbidden');
+  if (['Admin', 'Owner', 'Manager', 'CRM'].indexOf(user.role) === -1) throw apiError_('forbidden');
   var n = Math.max(1, Math.min(20, Number(req.sampleRows) || 5));
   var defs = [
     { key: 'nbd',    propName: 'CRM_NBD_ID',    label: 'NBD' },
