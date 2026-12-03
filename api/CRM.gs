@@ -225,13 +225,19 @@ function actionCrmDashboard_(req) {
   if (!data) throw apiError_('busy');
   var now = Date.now();
 
-  // Build a system-name -> stream-key map for this run.
+  // Build a system-name -> stream-key map for this run. Matching is
+  // substring/contains, not exact: Registry names like "NBD - Enquiry",
+  // "Walk-In Enquiry Form", "MECA Register" should all match. The matcher
+  // strings themselves are the short-form terms (nbd / meca / walk-in
+  // enquiry) so a name that contains any of them maps to that stream.
   var groups = loadSystemGroups_();
   var streamOf = {};
   Object.keys(groups).forEach(function (sysId) {
     var name = String(groups[sysId].name || '').trim().toLowerCase();
+    if (!name) return;
     Object.keys(CRM_STREAM_MATCHERS).forEach(function (streamKey) {
-      if (CRM_STREAM_MATCHERS[streamKey].indexOf(name) > -1) streamOf[sysId] = streamKey;
+      var matches = CRM_STREAM_MATCHERS[streamKey].some(function (m) { return name.indexOf(m) > -1; });
+      if (matches) streamOf[sysId] = streamKey;
     });
   });
 
@@ -290,16 +296,58 @@ function actionCrmDashboard_(req) {
       .reduce(function (s, arr) { return s + arr.filter(function (t) { return t.status === 'overdue'; }).length; }, 0)
   };
 
+  // ---- Direct sheet-read path -------------------------------------------
+  // The FMS-snapshot path above only sees systems that are registered as
+  // FMSs in the Registry’s Systems tab. For CRM sources that live as
+  // standalone sheets (not registered as FMSs), we also read the first
+  // tab of each configured sheet directly by its Script-Property-provided
+  // ID — so the Walk-in / NBD / MECA tabs show real row data even when
+  // nothing matches in the snapshot. 50 rows per sheet max, to keep the
+  // payload sane; the UI shows a "truncated" note when hit.
+  var rawSheets = {
+    enquiry: readRawCrmSheet_('CRM_WALKIN_ID'),
+    nbd:     readRawCrmSheet_('CRM_NBD_ID'),
+    meca:    readRawCrmSheet_('CRM_MECA_ID')
+  };
+
   return {
     ok: true, range: { from: range.fromKey, to: range.toKey }, builtAt: data.builtAt,
-    kpis: kpis, streams: streams,
-    // Report which stream names were matched / missing, so the frontend can tell the
-    // user "MECA sheet not found in the Registry" without guessing.
+    kpis: kpis, streams: streams, rawSheets: rawSheets,
+    // Report which stream names were matched in the Registry snapshot (vs
+    // found only via the direct sheet-read path).
     matched: Object.keys(CRM_STREAM_MATCHERS).reduce(function (acc, k) {
       acc[k] = streams[k].length > 0 || Object.keys(streamOf).some(function (sysId) { return streamOf[sysId] === k; });
       return acc;
     }, {})
   };
+}
+
+/**
+ * Reads the first tab of the Script-Property-identified spreadsheet and
+ * returns header + up to 50 rows for the CRM stream tab's direct-view.
+ * Returns {configured:false} when the property isn't set, {error} on any
+ * read failure (sheet not shared with mis@, wrong ID, etc.) — both cases
+ * leave the UI free to render a helpful hint instead of crashing.
+ */
+function readRawCrmSheet_(propName) {
+  var id = cfg_(propName);
+  if (!id) return { configured: false, propName: propName };
+  try {
+    var ss = SpreadsheetApp.openById(id);
+    var sh = ss.getSheets()[0];
+    var lr = sh.getLastRow(), lc = sh.getLastColumn();
+    if (lr < 1 || lc < 1) return { configured: true, id: id, name: ss.getName(), tab: sh.getName(), header: [], rows: [], totalRows: 0 };
+    var header = sh.getRange(1, 1, 1, lc).getDisplayValues()[0];
+    var cap = 50;
+    var rowCount = Math.max(0, lr - 1);
+    var rows = rowCount > 0 ? sh.getRange(2, 1, Math.min(cap, rowCount), lc).getDisplayValues() : [];
+    return {
+      configured: true, id: id, name: ss.getName(), tab: sh.getName(),
+      header: header, rows: rows, totalRows: rowCount, truncated: rowCount > cap, cap: cap
+    };
+  } catch (e) {
+    return { configured: true, id: id, error: String(e && e.message || e) };
+  }
 }
 
 /**

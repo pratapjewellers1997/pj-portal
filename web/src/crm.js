@@ -131,7 +131,7 @@ function drawTab(body, dash, leads, ctx, root) {
 function drawOverview(body, dash, leads, ctx, root, goto) {
   const k = dash.kpis;
   const total = (leads?.leads?.length || 0) + k.openTotal;
-  body.replaceChildren(
+  body.replaceChildren(...[
     h('p', { class: 'muted-sm' }, `${total} active CRM item${total === 1 ? '' : 's'} across all sources · data as of ${fmt(dash.builtAt)}`),
     h('div', { class: 'kpis' },
       tile('Open leads', k.leads.open, k.leads.open ? 'amber' : '', `${k.leads.total} total`),
@@ -162,7 +162,8 @@ function drawOverview(body, dash, leads, ctx, root, goto) {
     // the backend uses) — read-only, surfaces exactly what the configured
     // sheets contain.
     ctx.user && ['Admin', 'Owner', 'Manager', 'CRM'].indexOf(ctx.user.role) > -1
-      ? introspectSection(ctx) : null);
+      ? introspectSection(ctx) : null
+  ].filter(Boolean));
 }
 
 function introspectSection(ctx) {
@@ -244,23 +245,21 @@ function streamHighlights(dash, key, label, goto) {
 function drawStream(body, dash, key, label, subtitle) {
   const stream = dash.streams[key] || [];
   const matched = dash.matched && dash.matched[key];
+  const raw = (dash.rawSheets && dash.rawSheets[key]) || { configured: false };
 
-  if (!stream.length && !matched) {
-    // We never found a system by this name in the Registry.
-    body.replaceChildren(
-      h('section', { class: 'ca-box' },
-        h('h2', { class: 'section-title' }, `${label} — not found`),
-        h('p', {}, `No system named ${label} is listed in the Registry’s Systems tab, so this view is empty.`),
-        h('p', { class: 'muted-sm' }, 'If you have a sheet for this, tell Rohan the exact system name on the Systems tab and add it to CRM_STREAM_MATCHERS in CRM.gs.')));
+  // Nothing matches in the Registry AND no direct sheet configured.
+  if (!stream.length && !matched && !raw.configured) {
+    body.replaceChildren(h('section', { class: 'ca-box' },
+      h('h2', { class: 'section-title' }, `${label} — not found`),
+      h('p', {}, `No FMS named ${label} in the Registry, and no sheet ID set in Script Properties (${propNameFor(key)}).`),
+      h('p', { class: 'muted-sm' }, `Either register it as an FMS (so the matcher picks it up) or set ${propNameFor(key)} in the Apps Script editor to the spreadsheet ID — the tab will then show rows directly from that sheet.`)));
     return;
   }
 
-  // Simple KPIs for the stream
   const k = dash.kpis[key];
   const overdue = stream.filter((t) => t.status === 'overdue');
-  const pending = stream.filter((t) => t.status === 'pending');
 
-  // Group by person
+  // Group by person (FMS snapshot path)
   const byPerson = {};
   stream.forEach((t) => (t.who.length ? t.who : [{ email: '__unassigned__', name: 'Unassigned', registered: false }]).forEach((w) => {
     (byPerson[w.email] = byPerson[w.email] || { name: w.name, email: w.email, registered: w.registered, tasks: [] }).tasks.push(t);
@@ -269,19 +268,18 @@ function drawStream(body, dash, key, label, subtitle) {
     b.tasks.filter((t) => t.status === 'overdue').length - a.tasks.filter((t) => t.status === 'overdue').length
     || b.tasks.length - a.tasks.length);
 
-  body.replaceChildren(
+  const children = [
     h('p', { class: 'muted-sm' }, subtitle),
     h('div', { class: 'kpis' },
-      tile('Open', k.open, k.open ? 'amber' : ''),
+      tile('Open (from FMS)', k.open, k.open ? 'amber' : ''),
       tile('Overdue', k.overdue, k.overdue ? 'red' : ''),
-      tile('People involved', k.people)),
+      tile('People involved', k.people),
+      raw.configured && !raw.error ? tile('Rows in sheet', raw.totalRows) : null),
 
-    overdue.length ? h('section', { class: 'ca-box ca-hotspot' },
-      h('h2', { class: 'section-title' }, `\u{1F525} Overdue (${overdue.length})`),
-      h('ul', { class: 'ca-task-list' }, overdue.map((t) => streamRow(t, { showPerson: true })))) : null,
-
-    h('section', { class: 'ca-box' },
-      h('h2', { class: 'section-title' }, 'By person'),
+    // FMS snapshot section (only shown when there's snapshot data)
+    stream.length ? h('section', { class: 'ca-box' },
+      h('h2', { class: 'section-title' }, 'Follow-ups (from FMS snapshot)'),
+      overdue.length ? h('div', { class: 'ca-row' }, h('span', { class: 'pill pill-red' }, `${overdue.length} overdue`)) : null,
       groups.length ? h('div', { class: 'pc-bucket-body' }, groups.map((g) => h('div', { class: 'pc-person' },
         h('div', { class: 'pc-person-head' },
           g.registered
@@ -289,7 +287,50 @@ function drawStream(body, dash, key, label, subtitle) {
             : h('b', { class: 'muted-sm' }, g.name),
           h('span', { class: 'muted-sm' }, `${g.tasks.length} item${g.tasks.length === 1 ? '' : 's'}`)),
         h('ul', { class: 'ca-task-list' }, g.tasks.map((t) => streamRow(t, { showPerson: false }))))))
-        : h('p', { class: 'empty' }, `No open ${label} items for this range.`)));
+        : h('p', { class: 'empty' }, `No open ${label} follow-ups in the snapshot for this range.`)) : null,
+
+    // Raw sheet section (always shown when configured)
+    rawSheetSection(raw, label, key),
+  ];
+
+  body.replaceChildren(...children.filter(Boolean));
+}
+
+function propNameFor(key) {
+  return { enquiry: 'CRM_WALKIN_ID', nbd: 'CRM_NBD_ID', meca: 'CRM_MECA_ID' }[key] || '';
+}
+
+function rawSheetSection(raw, label, key) {
+  if (!raw.configured) {
+    return h('section', { class: 'ca-box' },
+      h('h2', { class: 'section-title' }, 'Direct from the sheet'),
+      h('p', { class: 'muted-sm' },
+        `Not configured. Set Script Property ${propNameFor(key)} in the Apps Script editor to the ${label} spreadsheet ID and reload.`));
+  }
+  if (raw.error) {
+    return h('section', { class: 'ca-box' },
+      h('h2', { class: 'section-title' }, 'Direct from the sheet'),
+      h('p', {}, h('b', {}, 'Could not open the sheet: '), raw.error),
+      h('p', { class: 'muted-sm' }, `Check that ${propNameFor(key)} is correct and that mis@pratapjewellers.in has access to the sheet.`));
+  }
+  if (!raw.rows.length) {
+    return h('section', { class: 'ca-box' },
+      h('h2', { class: 'section-title' }, `Direct from ${raw.name} · ${raw.tab}`),
+      h('p', { class: 'empty' }, 'Sheet is empty (no data rows after the header).'));
+  }
+  // Render a scrollable table of the first N rows.
+  const thead = h('thead', {}, h('tr', {},
+    raw.header.map((hd, i) => h('th', {}, hd || `(col ${i + 1})`))));
+  const tbody = h('tbody', {}, raw.rows.map((row) =>
+    h('tr', {}, row.map((cell) => h('td', {}, String(cell || '').slice(0, 120))))));
+  return h('section', { class: 'ca-box' },
+    h('div', { class: 'ca-row' },
+      h('h2', { class: 'section-title' }, `Direct from ${raw.name} · ${raw.tab}`),
+      h('span', { class: 'pill pill-gray' }, `${raw.totalRows} row${raw.totalRows === 1 ? '' : 's'}${raw.truncated ? ` — first ${raw.cap} shown` : ''}`)),
+    h('p', { class: 'muted-sm' },
+      'Raw first-tab rows from the configured sheet. Tell me which columns matter and I’ll build a proper per-record view (filters, pipeline, follow-ups).'),
+    h('div', { class: 'ca-table-wrap' },
+      h('table', { class: 'ca-table' }, thead, tbody)));
 }
 
 function streamRow(t, opts) {
