@@ -27,21 +27,24 @@ const errText = (e) => ERRORS[e?.message] || ({
 const STATUS_TONE = { New: 'amber', Contacted: '', Qualified: 'green', Converted: 'green', Lost: 'gray' };
 const MEMO_TTL = 5 * 60 * 1000;
 let leadsMemo = null;
-const dashMemo = new Map();
+const dashSummaryMemo = new Map();   // keyed by range|showAll
+const dashStreamMemo = new Map();    // keyed by streamKey|range|showAll
 
 const state = {
   ...presetRange('week'), preset: 'week',
   tab: 'overview',            // overview | leads | enquiry | nbd | meca | integrations
   q: '', statusFilter: 'all', // for the leads tab
   showNew: false,
+  showAll: false,             // Doer filter: default "mine only"; admins can flip to everyone's
 };
 
 export function resetCrm() {
   Object.assign(state, presetRange('week'), {
-    preset: 'week', tab: 'overview', q: '', statusFilter: 'all', showNew: false,
+    preset: 'week', tab: 'overview', q: '', statusFilter: 'all', showNew: false, showAll: false,
   });
   leadsMemo = null;
-  dashMemo.clear();
+  dashSummaryMemo.clear();
+  dashStreamMemo.clear();
 }
 
 /* ---------- Data fetchers (cached) ---------- */
@@ -52,13 +55,26 @@ function fetchLeads(ctx, force) {
   leadsMemo = { p, ts: Date.now() };
   return p;
 }
-function fetchDash(ctx, force) {
-  const key = `${state.from}|${state.to}`;
-  const hit = dashMemo.get(key);
+function fetchDashSummary(ctx, force) {
+  const key = `${state.from}|${state.to}|${state.showAll ? 1 : 0}`;
+  const hit = dashSummaryMemo.get(key);
   if (!force && hit && Date.now() - hit.ts < MEMO_TTL) return hit.p;
-  const p = callApi('crmDashboard', { session: ctx.session, from: state.from, to: state.to })
-    .catch((e) => { dashMemo.delete(key); throw e; });
-  dashMemo.set(key, { p, ts: Date.now() });
+  const p = callApi('crmDashboard', {
+    session: ctx.session, from: state.from, to: state.to,
+    mode: 'summary', showAll: state.showAll,
+  }).catch((e) => { dashSummaryMemo.delete(key); throw e; });
+  dashSummaryMemo.set(key, { p, ts: Date.now() });
+  return p;
+}
+function fetchDashStream(ctx, streamKey, force) {
+  const key = `${streamKey}|${state.from}|${state.to}|${state.showAll ? 1 : 0}`;
+  const hit = dashStreamMemo.get(key);
+  if (!force && hit && Date.now() - hit.ts < MEMO_TTL) return hit.p;
+  const p = callApi('crmDashboard', {
+    session: ctx.session, from: state.from, to: state.to,
+    streamKey: streamKey, showAll: state.showAll,
+  }).catch((e) => { dashStreamMemo.delete(key); throw e; });
+  dashStreamMemo.set(key, { p, ts: Date.now() });
   return p;
 }
 
@@ -76,26 +92,36 @@ export function renderCrm(root, ctx, leadId) {
     tabStrip(root, ctx),
     body);
 
-  // Which sources we need depends on the active tab. Overview/Leads need
-  // both; Enquiry/NBD/MECA need the dashboard; Integrations needs neither.
-  const needDash = state.tab !== 'leads' && state.tab !== 'integrations';
-  const needLeads = state.tab === 'overview' || state.tab === 'leads';
+  // Fetch only what the active tab actually needs. This is the main speed fix:
+  // Overview used to pull all three sheets' full data on every load; now it
+  // fetches a lean "summary" (counts only). Stream tabs fetch only their own
+  // stream. Leads/Integrations don't touch the dashboard at all.
+  const need = computeNeed(state.tab);
 
   const promises = [];
-  if (needDash) promises.push(fetchDash(ctx).catch((e) => ({ __err: e })));
-  else promises.push(Promise.resolve(null));
-  if (needLeads) promises.push(fetchLeads(ctx).catch((e) => ({ __err: e })));
-  else promises.push(Promise.resolve(null));
+  promises.push(need.summary ? fetchDashSummary(ctx).catch((e) => ({ __err: e })) : Promise.resolve(null));
+  promises.push(need.stream  ? fetchDashStream(ctx, need.stream).catch((e) => ({ __err: e })) : Promise.resolve(null));
+  promises.push(need.leads   ? fetchLeads(ctx).catch((e) => ({ __err: e })) : Promise.resolve(null));
 
-  Promise.all(promises).then(([dash, leads]) => {
-    const err = (dash && dash.__err) || (leads && leads.__err);
+  Promise.all(promises).then(([summary, stream, leads]) => {
+    const err = (summary && summary.__err) || (stream && stream.__err) || (leads && leads.__err);
     if (err) {
       body.replaceChildren(h('div', { class: 'notice error' }, h('p', {}, errText(err)),
         h('button', { type: 'button', class: 'btn-navy', onclick: () => renderCrm(root, ctx) }, 'Try again')));
       return;
     }
-    drawTab(body, dash, leads, ctx, root);
+    drawTab(body, { summary, stream, leads }, ctx, root);
   });
+}
+
+function computeNeed(tab) {
+  if (tab === 'overview')     return { summary: true, stream: null, leads: true };
+  if (tab === 'leads')        return { summary: false, stream: null, leads: true };
+  if (tab === 'enquiry')      return { summary: false, stream: 'enquiry', leads: false };
+  if (tab === 'nbd')          return { summary: false, stream: 'nbd',     leads: false };
+  if (tab === 'meca')         return { summary: false, stream: 'meca',    leads: false };
+  if (tab === 'integrations') return { summary: false, stream: null, leads: false };
+  return { summary: true, stream: null, leads: true };
 }
 
 function tabStrip(root, ctx) {
@@ -114,31 +140,33 @@ function tabStrip(root, ctx) {
     }, label)));
 }
 
-function drawTab(body, dash, leads, ctx, root) {
+function drawTab(body, payload, ctx, root) {
+  const { summary, stream, leads } = payload;
   const goto = (tab) => { state.tab = tab; renderCrm(root, ctx); };
   switch (state.tab) {
-    case 'overview':     return drawOverview(body, dash, leads, ctx, root, goto);
+    case 'overview':     return drawOverview(body, summary, leads, ctx, root, goto);
     case 'leads':        return drawLeads(body, leads, ctx, root);
-    case 'enquiry':      return drawStream(body, dash, 'enquiry', 'Walk-in Enquiry', 'Open enquiries waiting on your team.');
-    case 'nbd':          return drawStream(body, dash, 'nbd', 'NBD', 'New business development follow-ups still open.');
-    case 'meca':         return drawStream(body, dash, 'meca', 'MECA', 'MECA open items — only the parts tracked in the FMS snapshot.');
+    case 'enquiry':      return drawStream(body, stream, 'enquiry', 'Walk-in Enquiry', ctx, root);
+    case 'nbd':          return drawStream(body, stream, 'nbd', 'NBD', ctx, root);
+    case 'meca':         return drawStream(body, stream, 'meca', 'MECA', ctx, root);
     case 'integrations': return drawIntegrations(body);
   }
 }
 
 /* ---------- Overview tab ---------- */
 
-function drawOverview(body, dash, leads, ctx, root, goto) {
-  // Prefer the structured per-sheet KPIs from rawSheets (the direct-read path).
-  // The snapshot path only sees FMS-registered systems, so NBD/Walk-In/MECA
-  // KPIs are empty there — rawSheets has the real numbers.
-  const kLead = dash.kpis.leads;
-  const walkin = streamSummary(dash.rawSheets?.enquiry);
-  const nbd    = streamSummary(dash.rawSheets?.nbd);
-  const meca   = streamSummary(dash.rawSheets?.meca);
+function drawOverview(body, summary, leads, ctx, root, goto) {
+  // summary comes back in "summary mode": per-stream KPIs + pipeline only (no
+  // big arrays). That's what makes Overview fast — the three sheets aren't
+  // re-read if we have the server-side cache from the last 3 minutes either.
+  const kLead = summary.kpis.leads;
+  const walkin = streamSummary(summary.rawSheets?.enquiry);
+  const nbd    = streamSummary(summary.rawSheets?.nbd);
+  const meca   = streamSummary(summary.rawSheets?.meca);
   const total = (leads?.leads?.length || 0) + walkin.open + nbd.open + meca.open;
   body.replaceChildren(...[
-    h('p', { class: 'muted-sm' }, `${total} active CRM item${total === 1 ? '' : 's'} across all sources · data as of ${fmt(dash.builtAt)}`),
+    scopeBar(summary, ctx, root),
+    h('p', { class: 'muted-sm' }, `${total} active CRM item${total === 1 ? '' : 's'} across all sources · data as of ${fmt(summary.builtAt)}`),
     h('div', { class: 'kpis' },
       tile('Open leads', kLead.open, kLead.open ? 'amber' : '', `${kLead.total} total`),
       tile('Walk-in open', walkin.open, walkin.overdue ? 'red' : (walkin.open ? 'amber' : ''), `${walkin.overdue} overdue`),
@@ -159,10 +187,11 @@ function drawOverview(body, dash, leads, ctx, root, goto) {
     // Recent leads (top 5)
     recentLeadsSection(leads, goto),
 
-    // Stream highlights (top 3 overdue per stream that exists)
-    streamHighlights(dash, 'enquiry', 'Walk-in Enquiry', goto),
-    streamHighlights(dash, 'nbd', 'NBD', goto),
-    streamHighlights(dash, 'meca', 'MECA', goto),
+    // Pipeline-at-a-glance for each FMS stream (replaces the old "chase
+    // first" top-3 list — the pipeline board already shows every stage's
+    // count, which is more informative at a glance).
+    streamPipelinePreview(summary.rawSheets?.enquiry, 'Walk-in Enquiry', goto, 'enquiry'),
+    streamPipelinePreview(summary.rawSheets?.nbd, 'NBD', goto, 'nbd'),
 
     // Anyone with the CRM page already has the role to inspect (same gate
     // the backend uses) — read-only, surfaces exactly what the configured
@@ -170,6 +199,44 @@ function drawOverview(body, dash, leads, ctx, root, goto) {
     ctx.user && ['Admin', 'Owner', 'Manager', 'CRM'].indexOf(ctx.user.role) > -1
       ? introspectSection(ctx) : null
   ].filter(Boolean));
+}
+
+/**
+ * Horizontal filter bar on CRM: shows whose view you're seeing and lets
+ * admins toggle between "mine" and "everyone". Non-admins see a muted
+ * read-only indicator ("Showing only your work").
+ */
+function scopeBar(data, ctx, root) {
+  const canShowAll = Boolean(data.canShowAll);
+  const whoName = data.user?.name || ctx.user?.name || 'you';
+  if (!canShowAll) {
+    return h('div', { class: 'crm-scope' },
+      h('span', { class: 'muted-sm' }, `\u{1F464} Showing only your work (${whoName}).`));
+  }
+  const btnMine = h('button', { type: 'button', class: `chip${!state.showAll ? ' on' : ''}`, 'aria-pressed': String(!state.showAll),
+    onclick: () => { if (state.showAll) { state.showAll = false; dashSummaryMemo.clear(); dashStreamMemo.clear(); renderCrm(root, ctx); } } }, 'My work');
+  const btnAll = h('button', { type: 'button', class: `chip${state.showAll ? ' on' : ''}`, 'aria-pressed': String(state.showAll),
+    onclick: () => { if (!state.showAll) { state.showAll = true; dashSummaryMemo.clear(); dashStreamMemo.clear(); renderCrm(root, ctx); } } }, 'Everyone');
+  return h('div', { class: 'crm-scope' },
+    h('span', { class: 'muted-sm' }, 'View:'),
+    h('div', { class: 'chip-row' }, btnMine, btnAll));
+}
+
+/** Compact per-stream pipeline shown on Overview. Links through to the full tab. */
+function streamPipelinePreview(raw, label, goto, key) {
+  if (!raw || !raw.configured || raw.error) return null;
+  const stages = raw.pipeline || [];
+  const total = stages.reduce((s, x) => s + x.count, 0);
+  if (!total) return null;
+  return h('section', { class: 'ca-box' },
+    h('div', { class: 'ca-row' },
+      h('h2', { class: 'section-title' }, `${label} — pipeline`),
+      h('a', { href: '#', class: 'link-btn', onclick: (e) => { e.preventDefault(); goto(key); } }, 'Open tab →')),
+    h('div', { class: 'crm-pipeline' }, stages.map((s) => h('div', { class: 'crm-stage' },
+      h('div', { class: 'crm-stage-count' }, String(s.count)),
+      h('div', { class: 'crm-stage-label' }, s.label),
+      h('div', { class: 'crm-stage-bar' },
+        h('div', { class: 'crm-stage-fill', style: `width: ${total ? Math.min(100, Math.round(s.count / total * 100)) : 0}%` }))))));
 }
 
 function introspectSection(ctx) {
@@ -263,26 +330,32 @@ function streamSummary(raw) {
 
 /* ---------- Stream tab (Enquiry / NBD / MECA) ---------- */
 
-function drawStream(body, dash, key, label, subtitle) {
-  const raw = (dash.rawSheets && dash.rawSheets[key]) || { configured: false };
+function drawStream(body, dash, key, label, ctx, root) {
+  const raw = (dash && dash.rawSheets && dash.rawSheets[key]) || { configured: false };
 
   if (!raw.configured) {
-    body.replaceChildren(h('section', { class: 'ca-box' },
-      h('h2', { class: 'section-title' }, `${label} — not configured`),
-      h('p', {}, `No sheet ID set in Script Properties (${propNameFor(key)}).`),
-      h('p', { class: 'muted-sm' }, `Set ${propNameFor(key)} in the Apps Script editor to the ${label} spreadsheet ID and make sure mis@pratapjewellers.in can open the sheet, then reload.`)));
+    body.replaceChildren(
+      scopeBar(dash, ctx, root),
+      h('section', { class: 'ca-box' },
+        h('h2', { class: 'section-title' }, `${label} — not configured`),
+        h('p', {}, `No sheet ID set in Script Properties (${propNameFor(key)}).`),
+        h('p', { class: 'muted-sm' }, `Set ${propNameFor(key)} in the Apps Script editor to the ${label} spreadsheet ID and make sure mis@pratapjewellers.in can open the sheet, then reload.`)));
     return;
   }
   if (raw.error) {
-    body.replaceChildren(h('section', { class: 'ca-box' },
-      h('h2', { class: 'section-title' }, `${label} — could not open sheet`),
-      h('p', {}, h('b', {}, 'Error: '), raw.error),
-      h('p', { class: 'muted-sm' }, `Check that ${propNameFor(key)} is correct and the sheet is shared with mis@pratapjewellers.in.`)));
+    body.replaceChildren(
+      scopeBar(dash, ctx, root),
+      h('section', { class: 'ca-box' },
+        h('h2', { class: 'section-title' }, `${label} — could not open sheet`),
+        h('p', {}, h('b', {}, 'Error: '), raw.error),
+        h('p', { class: 'muted-sm' }, `Check that ${propNameFor(key)} is correct and the sheet is shared with mis@pratapjewellers.in.`)));
     return;
   }
 
-  if (key === 'meca') drawMecaStream(body, raw, label);
-  else drawFmsStream(body, raw, label, key);
+  // Wrap each stream render with the scope bar so the mine/everyone toggle
+  // is visible on every CRM page.
+  if (key === 'meca') drawMecaStream(body, raw, label, dash, ctx, root);
+  else drawFmsStream(body, raw, label, key, dash, ctx, root);
 }
 
 function propNameFor(key) {
@@ -291,10 +364,11 @@ function propNameFor(key) {
 
 /* ---------- Walk-In / NBD stream render ---------- */
 
-function drawFmsStream(body, raw, label, key) {
+function drawFmsStream(body, raw, label, key, dash, ctx, root) {
   const k = raw.kpis;
   const children = [
-    h('p', { class: 'muted-sm' }, `${raw.name} · ${raw.form.length} enquir${raw.form.length === 1 ? 'y' : 'ies'} total`),
+    scopeBar(dash, ctx, root),
+    h('p', { class: 'muted-sm' }, `${raw.name} · ${raw.form.length} enquir${raw.form.length === 1 ? 'y' : 'ies'}${raw.filteredForDoer ? ' (yours)' : ' total'}`),
 
     // KPI row
     h('div', { class: 'kpis' },
@@ -467,15 +541,18 @@ function pillPriority(p) {
 
 /* ---------- MECA stream render ---------- */
 
-function drawMecaStream(body, raw, label) {
+function drawMecaStream(body, raw, label, dash, ctx, root) {
   const k = raw.kpis;
   if (!k.total) {
-    body.replaceChildren(h('section', { class: 'ca-box' },
-      h('h2', { class: 'section-title' }, `${label} — no visits logged yet`),
-      h('p', {}, `${raw.name} is empty. Once the MECA Google Form starts receiving submissions, this tab will show visit counts, conversion rate, average time spent, and a per-salesperson / per-article breakdown.`)));
+    body.replaceChildren(
+      scopeBar(dash, ctx, root),
+      h('section', { class: 'ca-box' },
+        h('h2', { class: 'section-title' }, `${label} — no visits logged yet`),
+        h('p', {}, `${raw.name} is empty. Once the MECA Google Form starts receiving submissions, this tab will show visit counts, conversion rate, average time spent, and a per-salesperson / per-article breakdown.`)));
     return;
   }
   const children = [
+    scopeBar(dash, ctx, root),
     h('p', { class: 'muted-sm' }, `${raw.name} · ${k.total} visit${k.total === 1 ? '' : 's'} logged`),
     h('div', { class: 'kpis' },
       tile('Total visits', k.total),

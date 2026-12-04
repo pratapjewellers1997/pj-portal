@@ -216,9 +216,20 @@ var CRM_STREAM_MATCHERS = {
   meca:    ['meca']
 };
 
-/** crmDashboard {session, from, to} -> overview + per-stream open task lists. */
+/**
+ * crmDashboard {session, from, to, mode?, streamKey?, showAll?}
+ *   mode: 'summary' | 'full' (default 'full')
+ *     'summary' omits the big pending/form/visits arrays and returns
+ *     only counts per stream — used by Overview for instant load.
+ *   streamKey: 'enquiry' | 'nbd' | 'meca' (optional)
+ *     If set, only that stream's sheet is opened; the other two are
+ *     skipped. Used by the per-stream tabs to avoid loading all three.
+ *   showAll: true | false (default false for non-admins, true for admins)
+ *     Admin/Owner/Manager/PC may pass showAll=true to see everyone's
+ *     data. Everyone else sees only their own.
+ */
 function actionCrmDashboard_(req) {
-  requireCrm_(req);
+  var user = requireCrm_(req);
   var range = parseRange_(req.from, req.to);
   var data = range.historic ? loadHistory_(range)
     : (loadSnapshot_() || buildSnapshotLocked_(60000) || loadSnapshot_());
@@ -297,22 +308,45 @@ function actionCrmDashboard_(req) {
   };
 
   // ---- Direct sheet-read path -------------------------------------------
-  // Based on Rohan’s sheet introspection: NBD and Walk-In are FMS-style
-  // workflow sheets (Form responses 1 → Data → FMS → DB_Format →
-  // Doer Emails → Steps Directory), and MECA is a plain visit log. We
-  // open each sheet by its Script-Property ID, read the tabs we care
-  // about, and return a structured per-sheet view the UI renders as
-  // pipeline KPIs + pending-follow-ups + records. Capped to keep payload
-  // sane (see CRM_RECORD_CAP below).
-  var rawSheets = {
-    enquiry: readFmsStreamSheet_('CRM_WALKIN_ID', 'walkin'),
-    nbd:     readFmsStreamSheet_('CRM_NBD_ID',    'nbd'),
-    meca:    readMecaStreamSheet_('CRM_MECA_ID')
-  };
+  // Cached server-side (CRM_STREAM_CACHE_SECONDS) so Overview is fast on a
+  // reload. If req.streamKey is set we only load THAT stream's data (saves
+  // opening the other two spreadsheets). If req.mode === 'summary' we
+  // return just the counts per stream and skip the big arrays (makes
+  // Overview snappy even on first paint).
+  var wantStream = String(req.streamKey || '').trim();
+  var summaryOnly = req.mode === 'summary';
+  var rawSheets = {};
+  if (!wantStream || wantStream === 'enquiry') rawSheets.enquiry = readFmsStreamSheet_('CRM_WALKIN_ID', 'walkin');
+  if (!wantStream || wantStream === 'nbd')     rawSheets.nbd     = readFmsStreamSheet_('CRM_NBD_ID',    'nbd');
+  if (!wantStream || wantStream === 'meca')    rawSheets.meca    = readMecaStreamSheet_('CRM_MECA_ID');
+
+  // ---- Doer filtering ---------------------------------------------------
+  // Non-admin CRM users see only their own pending follow-ups and own
+  // enquiries by default (match by email on DB_Format.doerEmail and by
+  // name on Form responses 1's Assign To / Handled By). Admin/Owner/
+  // Manager/PC see everyone's by default, and anyone with those roles can
+  // pass showAll=true to see everyone. Non-admins ignore showAll.
+  var showAll = req.showAll === true && isCrmAdminRole_(user.role);
+  if (!showAll) {
+    Object.keys(rawSheets).forEach(function (k) {
+      if (rawSheets[k] && rawSheets[k].configured && !rawSheets[k].error) {
+        rawSheets[k] = filterStreamForDoer_(rawSheets[k], user);
+      }
+    });
+  }
+  if (summaryOnly) {
+    Object.keys(rawSheets).forEach(function (k) {
+      var s = rawSheets[k];
+      if (s && s.configured && !s.error) rawSheets[k] = streamToSummary_(s);
+    });
+  }
 
   return {
     ok: true, range: { from: range.fromKey, to: range.toKey }, builtAt: data.builtAt,
     kpis: kpis, streams: streams, rawSheets: rawSheets,
+    canShowAll: isCrmAdminRole_(user.role),
+    showAll: showAll,
+    user: { email: user.email, name: user.name, role: user.role },
     // Report which stream names were matched in the Registry snapshot (vs
     // found only via the direct sheet-read path).
     matched: Object.keys(CRM_STREAM_MATCHERS).reduce(function (acc, k) {
@@ -324,8 +358,103 @@ function actionCrmDashboard_(req) {
 
 /* ================= Structured CRM stream readers ================= */
 
-var CRM_RECORD_CAP = 300;  // max enquiries returned per stream
-var CRM_PENDING_CAP = 200; // max pending follow-ups per stream
+var CRM_RECORD_CAP = 300;              // max enquiries returned per stream
+var CRM_PENDING_CAP = 200;             // max pending follow-ups per stream
+var CRM_STREAM_CACHE_SECONDS = 180;    // cache raw sheet read for 3 minutes
+var CRM_ADMIN_ROLES = ['Admin', 'Owner', 'Manager', 'PC'];
+function isCrmAdminRole_(role) { return CRM_ADMIN_ROLES.indexOf(role) > -1; }
+
+/**
+ * Read with a 3-minute cache. Each stream caches independently. We skip
+ * the cache if the result was an error (so a transient failure doesn't
+ * stick). Keep the cache small (CacheService items cap at 100 KB) by
+ * capping records already in the readers.
+ */
+function readFmsStreamCached_(propName, streamKey) {
+  var cache = CacheService.getScriptCache();
+  var cacheKey = 'crmfms_' + streamKey + '_v3';
+  var hit = cache.get(cacheKey);
+  if (hit) { try { return JSON.parse(hit); } catch (e) {} }
+  var result = readFmsStreamSheetUncached_(propName, streamKey);
+  if (result && result.configured && !result.error) {
+    try { cache.put(cacheKey, JSON.stringify(result), CRM_STREAM_CACHE_SECONDS); } catch (e) {}
+  }
+  return result;
+}
+function readMecaStreamCached_(propName) {
+  var cache = CacheService.getScriptCache();
+  var cacheKey = 'crmmeca_v3';
+  var hit = cache.get(cacheKey);
+  if (hit) { try { return JSON.parse(hit); } catch (e) {} }
+  var result = readMecaStreamSheetUncached_(propName);
+  if (result && result.configured && !result.error) {
+    try { cache.put(cacheKey, JSON.stringify(result), CRM_STREAM_CACHE_SECONDS); } catch (e) {}
+  }
+  return result;
+}
+// Public names callers use — cached by default. Uncached variants are
+// below, invoked via the Cached_ wrappers.
+function readFmsStreamSheet_(propName, streamKey) { return readFmsStreamCached_(propName, streamKey); }
+function readMecaStreamSheet_(propName)            { return readMecaStreamCached_(propName); }
+
+/**
+ * Keep only the items this user is responsible for. Match is deliberately
+ * generous: pending.doerEmail against any of the user's registered emails
+ * (canonical + aliases), pending.doerName against user.name (case-
+ * insensitive), and for Form responses the record.assignTo / handledBy
+ * against user.name. That covers the two different ways the sheets name
+ * people (email in Doer Emails / DB_Format; name in Form responses 1).
+ */
+function filterStreamForDoer_(stream, user) {
+  if (!stream) return stream;
+  if (stream.streamKey === 'meca') return stream; // MECA has no doer yet (log-only)
+  var emails = (user.emails || []).map(function (e) { return String(e || '').toLowerCase(); });
+  var lname = String(user.name || '').toLowerCase().trim();
+  var matchDoer = function (p) {
+    var de = String(p.doerEmail || '').toLowerCase();
+    if (de && emails.indexOf(de) > -1) return true;
+    var dn = String(p.doerName || '').toLowerCase().trim();
+    if (dn && dn === lname) return true;
+    // Treat the first word of each as a looser match for common cases ("Priya" / "Priya Bankar")
+    if (dn && lname && (dn.split(/\s+/)[0] === lname.split(/\s+/)[0])) return true;
+    return false;
+  };
+  var matchRec = function (r) {
+    var a = String(r.assignTo || '').toLowerCase().trim();
+    var h = String(r.handledBy || '').toLowerCase().trim();
+    if (a && a === lname) return true;
+    if (h && h === lname) return true;
+    if (lname) {
+      var firstName = lname.split(/\s+/)[0];
+      if (a && a.split(/\s+/)[0] === firstName) return true;
+      if (h && h.split(/\s+/)[0] === firstName) return true;
+    }
+    return false;
+  };
+  var pending = (stream.pending || []).filter(matchDoer);
+  var form = (stream.form || []).filter(matchRec);
+  // Recompute KPIs for the filtered view
+  var overdue = pending.filter(function (p) { return p.overdue; }).length;
+  var byDoer = {};
+  pending.forEach(function (p) { byDoer[p.doerName || 'Unassigned'] = (byDoer[p.doerName || 'Unassigned'] || 0) + 1; });
+  var kpis = Object.assign({}, stream.kpis, {
+    total: form.length,
+    openFollowups: pending.length,
+    overdue: overdue,
+    byDoer: Object.keys(byDoer).map(function (k) { return { name: k, count: byDoer[k] }; })
+      .sort(function (a, b) { return b.count - a.count; })
+  });
+  var out = Object.assign({}, stream, { form: form, pending: pending, kpis: kpis, filteredForDoer: true });
+  // Pipeline too — rebuild from the filtered form + pending so counts match
+  out.pipeline = buildFmsPipeline_(form, pending, stream.streamKey);
+  return out;
+}
+
+/** Drop the big arrays; keep only the KPIs + pipeline for Overview summary mode. */
+function streamToSummary_(stream) {
+  if (!stream) return stream;
+  return Object.assign({}, stream, { form: undefined, pending: undefined, visits: undefined, pipeline: stream.pipeline });
+}
 
 /**
  * Reads one of the FMS-style workflow sheets (NBD or Walk-In Enquiry).
@@ -345,7 +474,7 @@ var CRM_PENDING_CAP = 200; // max pending follow-ups per stream
  * differences (Walk-In has "Assign To" in col K, NBD has "Customer
  * Priority"; step counts and names differ).
  */
-function readFmsStreamSheet_(propName, streamKey) {
+function readFmsStreamSheetUncached_(propName, streamKey) {
   var id = cfg_(propName);
   if (!id) return { configured: false, propName: propName, streamKey: streamKey };
   try {
@@ -364,7 +493,7 @@ function readFmsStreamSheet_(propName, streamKey) {
 }
 
 /** MECA is a bare visit log (Form responses 1 only), no workflow. */
-function readMecaStreamSheet_(propName) {
+function readMecaStreamSheetUncached_(propName) {
   var id = cfg_(propName);
   if (!id) return { configured: false, propName: propName, streamKey: 'meca' };
   try {
