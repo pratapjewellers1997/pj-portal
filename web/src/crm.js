@@ -35,12 +35,18 @@ const state = {
   tab: 'overview',            // overview | leads | enquiry | nbd | meca | integrations
   q: '', statusFilter: 'all', // for the leads tab
   showNew: false,
-  showAll: false,             // Doer filter: default "mine only"; admins can flip to everyone's
+  // Doer filter: default true (everyone). Backend treats this as the admin
+  // default anyway, and ignores it for non-admins (they always see their own).
+  // So this default is safe for all roles and fixes the "I’m an admin but I
+  // see no data" case.
+  showAll: true,
+  _syncedScope: false,        // set true after the first backend response tells us the real scope
 };
 
 export function resetCrm() {
   Object.assign(state, presetRange('week'), {
-    preset: 'week', tab: 'overview', q: '', statusFilter: 'all', showNew: false, showAll: false,
+    preset: 'week', tab: 'overview', q: '', statusFilter: 'all', showNew: false, showAll: true,
+    _syncedScope: false,
   });
   leadsMemo = null;
   dashSummaryMemo.clear();
@@ -211,6 +217,12 @@ function renderOverviewProgressive(body, ctx, root) {
   // --- Walk-in stream summary ---
   fetchStreamSummary(ctx, 'enquiry').then((d) => {
     const raw = d.rawSheets?.enquiry;
+    // First stream response tells us the real scope the backend applied:
+    // non-admins will always come back with showAll=false. Sync so the
+    // toggle reflects reality and future calls use the same key.
+    if (!state._syncedScope && typeof d.showAll === 'boolean') {
+      state.showAll = d.showAll; state._syncedScope = true;
+    }
     scopeSlot.replaceChildren(scopeBar(d, ctx, root));
     if (raw) {
       counts.walkin = raw.kpis?.openFollowups || 0;

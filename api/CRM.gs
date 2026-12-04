@@ -344,12 +344,14 @@ function actionCrmDashboard_(req) {
   if (!wantStream || wantStream === 'meca')    { var tM = Date.now(); rawSheets.meca    = readMecaStreamSheet_('CRM_MECA_ID');            tick('readMeca', tM); }
 
   // ---- Doer filtering ---------------------------------------------------
-  // Non-admin CRM users see only their own pending follow-ups and own
-  // enquiries by default (match by email on DB_Format.doerEmail and by
-  // name on Form responses 1's Assign To / Handled By). Admin/Owner/
-  // Manager/PC see everyone's by default, and anyone with those roles can
-  // pass showAll=true to see everyone. Non-admins ignore showAll.
-  var showAll = req.showAll === true && isCrmAdminRole_(user.role);
+  // Admin / Owner / Manager / PC see everyone's data BY DEFAULT (they
+  // monitor the team — that's the normal MNC-CRM behaviour, and if we
+  // default them to "mine only" they see nothing because their name
+  // isn't any doer's name). They can pass showAll=false explicitly to
+  // see only their own. Non-admin CRM users are always filtered to
+  // their own — showAll is ignored for them.
+  var isAdmin = isCrmAdminRole_(user.role);
+  var showAll = isAdmin ? (req.showAll !== false) : false;
   if (!showAll) {
     Object.keys(rawSheets).forEach(function (k) {
       if (rawSheets[k] && rawSheets[k].configured && !rawSheets[k].error) {
