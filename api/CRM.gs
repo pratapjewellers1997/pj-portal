@@ -297,17 +297,17 @@ function actionCrmDashboard_(req) {
   };
 
   // ---- Direct sheet-read path -------------------------------------------
-  // The FMS-snapshot path above only sees systems that are registered as
-  // FMSs in the Registry’s Systems tab. For CRM sources that live as
-  // standalone sheets (not registered as FMSs), we also read the first
-  // tab of each configured sheet directly by its Script-Property-provided
-  // ID — so the Walk-in / NBD / MECA tabs show real row data even when
-  // nothing matches in the snapshot. 50 rows per sheet max, to keep the
-  // payload sane; the UI shows a "truncated" note when hit.
+  // Based on Rohan’s sheet introspection: NBD and Walk-In are FMS-style
+  // workflow sheets (Form responses 1 → Data → FMS → DB_Format →
+  // Doer Emails → Steps Directory), and MECA is a plain visit log. We
+  // open each sheet by its Script-Property ID, read the tabs we care
+  // about, and return a structured per-sheet view the UI renders as
+  // pipeline KPIs + pending-follow-ups + records. Capped to keep payload
+  // sane (see CRM_RECORD_CAP below).
   var rawSheets = {
-    enquiry: readRawCrmSheet_('CRM_WALKIN_ID'),
-    nbd:     readRawCrmSheet_('CRM_NBD_ID'),
-    meca:    readRawCrmSheet_('CRM_MECA_ID')
+    enquiry: readFmsStreamSheet_('CRM_WALKIN_ID', 'walkin'),
+    nbd:     readFmsStreamSheet_('CRM_NBD_ID',    'nbd'),
+    meca:    readMecaStreamSheet_('CRM_MECA_ID')
   };
 
   return {
@@ -322,32 +322,271 @@ function actionCrmDashboard_(req) {
   };
 }
 
+/* ================= Structured CRM stream readers ================= */
+
+var CRM_RECORD_CAP = 300;  // max enquiries returned per stream
+var CRM_PENDING_CAP = 200; // max pending follow-ups per stream
+
 /**
- * Reads the first tab of the Script-Property-identified spreadsheet and
- * returns header + up to 50 rows for the CRM stream tab's direct-view.
- * Returns {configured:false} when the property isn't set, {error} on any
- * read failure (sheet not shared with mis@, wrong ID, etc.) — both cases
- * leave the UI free to render a helpful hint instead of crashing.
+ * Reads one of the FMS-style workflow sheets (NBD or Walk-In Enquiry).
+ * Both follow the same architecture after Rohan's introspection:
+ *   Form responses 1 — raw intake, one row per enquiry (12 cols)
+ *   Data             — step-submission log, one row per (key, step)
+ *   DB_Format        — pre-built pending-follow-up queue (used as-is)
+ *   FMS              — formula-driven combined view (we don't re-parse it,
+ *                      we rebuild the parts we need from Form responses + Data)
+ * Returns a structured per-stream object the UI renders as a full
+ * dashboard (KPIs / pipeline / pending / records). On a missing Script
+ * Property, returns { configured: false, propName }. On any error,
+ * returns { configured: true, error }. Both leave the UI free to render
+ * a helpful hint instead of crashing.
+ *
+ * streamKey is 'walkin' or 'nbd' — used to switch the small per-stream
+ * differences (Walk-In has "Assign To" in col K, NBD has "Customer
+ * Priority"; step counts and names differ).
  */
-function readRawCrmSheet_(propName) {
+function readFmsStreamSheet_(propName, streamKey) {
   var id = cfg_(propName);
-  if (!id) return { configured: false, propName: propName };
+  if (!id) return { configured: false, propName: propName, streamKey: streamKey };
   try {
     var ss = SpreadsheetApp.openById(id);
-    var sh = ss.getSheets()[0];
-    var lr = sh.getLastRow(), lc = sh.getLastColumn();
-    if (lr < 1 || lc < 1) return { configured: true, id: id, name: ss.getName(), tab: sh.getName(), header: [], rows: [], totalRows: 0 };
-    var header = sh.getRange(1, 1, 1, lc).getDisplayValues()[0];
-    var cap = 50;
-    var rowCount = Math.max(0, lr - 1);
-    var rows = rowCount > 0 ? sh.getRange(2, 1, Math.min(cap, rowCount), lc).getDisplayValues() : [];
+    var form    = readFormResponses_(ss, streamKey);
+    var pending = readDbFormatPending_(ss);
+    var kpis    = computeFmsKpis_(ss, form, pending, streamKey);
+    var pipe    = buildFmsPipeline_(form, pending, streamKey);
     return {
-      configured: true, id: id, name: ss.getName(), tab: sh.getName(),
-      header: header, rows: rows, totalRows: rowCount, truncated: rowCount > cap, cap: cap
+      configured: true, id: id, name: ss.getName(), streamKey: streamKey,
+      form: form, pending: pending, kpis: kpis, pipeline: pipe
     };
   } catch (e) {
-    return { configured: true, id: id, error: String(e && e.message || e) };
+    return { configured: true, id: id, streamKey: streamKey, error: String(e && e.message || e) };
   }
+}
+
+/** MECA is a bare visit log (Form responses 1 only), no workflow. */
+function readMecaStreamSheet_(propName) {
+  var id = cfg_(propName);
+  if (!id) return { configured: false, propName: propName, streamKey: 'meca' };
+  try {
+    var ss = SpreadsheetApp.openById(id);
+    var sh = ss.getSheetByName('Form responses 1') || ss.getSheets()[0];
+    var lr = sh.getLastRow(), lc = sh.getLastColumn();
+    if (lr < 2) return { configured: true, id: id, name: ss.getName(), streamKey: 'meca', visits: [], kpis: emptyMecaKpis_() };
+    var rows = sh.getRange(2, 1, lr - 1, Math.max(lc, 11)).getDisplayValues();
+    var visits = rows.filter(function (r) { return r[0] || r[1] || r[3]; }).map(function (r) {
+      return {
+        at: r[0] || '', firstName: String(r[1] || '').trim(), lastName: String(r[2] || '').trim(),
+        mobile: String(r[3] || ''), salesPerson: String(r[4] || '').trim(),
+        visitedDate: r[5] || '', convertedDate: r[6] || '',
+        article: String(r[7] || '').trim(), purity: String(r[8] || '').trim(),
+        timeSpent: Number(r[9]) || 0, voucher: String(r[10] || '').trim(),
+        converted: Boolean(r[6])
+      };
+    });
+    return { configured: true, id: id, name: ss.getName(), streamKey: 'meca',
+             visits: visits.slice(0, CRM_RECORD_CAP), total: visits.length, kpis: computeMecaKpis_(visits) };
+  } catch (e) {
+    return { configured: true, id: id, streamKey: 'meca', error: String(e && e.message || e) };
+  }
+}
+
+/* ---- Form responses 1 reader (NBD + Walk-In) ---- */
+
+function readFormResponses_(ss, streamKey) {
+  var sh = ss.getSheetByName('Form responses 1');
+  if (!sh) return [];
+  var lr = sh.getLastRow(), lc = sh.getLastColumn();
+  if (lr < 2) return [];
+  var cols = Math.max(lc, 12);
+  var values = sh.getRange(2, 1, lr - 1, cols).getDisplayValues();
+  return values.filter(function (r) { return r[0] && (r[1] || r[3]); }).map(function (r) {
+    var record = {
+      at:          r[0] || '',
+      firstName:   String(r[1] || '').trim(),
+      lastName:    String(r[2] || '').trim(),
+      mobile:      String(r[3] || ''),
+      enquiryFor:  String(r[4] || '').trim(),
+      purity:      String(r[5] || '').trim(),
+      comment:     String(r[6] || '').trim(),
+      dateColumn:  r[7] || '',                        // "Contact Date" (NBD) / "Visited Date" (Walk-In)
+      customerType: String(r[8] || '').trim(),
+      handledBy:   String(r[9] || '').trim(),
+      // Col K differs: Walk-In has "Assign To", NBD has "Via"
+      // Col L differs: Walk-In has "Via", NBD has "Customer Priority"
+      colK:        String(r[10] || '').trim(),
+      colL:        String(r[11] || '').trim()
+    };
+    if (streamKey === 'walkin') {
+      record.assignTo = record.colK;
+      record.via = record.colL;
+      record.priority = '';
+    } else { // nbd
+      record.assignTo = '';
+      record.via = record.colK;
+      record.priority = record.colL;
+    }
+    record.name = (record.firstName + ' ' + record.lastName).trim();
+    record.key = record.name + '-' + record.mobile + '-' + record.enquiryFor;
+    return record;
+  });
+}
+
+/* ---- DB_Format reader (NBD + Walk-In) ---- */
+
+function readDbFormatPending_(ss) {
+  var sh = ss.getSheetByName('DB_Format');
+  if (!sh) return [];
+  var lr = sh.getLastRow();
+  if (lr < 2) return [];
+  // DB_Format has 10-19 columns depending on the sheet. We read as wide as the sheet is
+  // but only the first 10 are reliable across both NBD and Walk-In (A-J).
+  var lc = Math.max(10, sh.getLastColumn());
+  var values = sh.getRange(2, 1, lr - 1, lc).getDisplayValues();
+  var now = new Date();
+  return values.filter(function (r) { return r[0] && r[1]; }).map(function (r) {
+    var planned = toMs_(r[1]);
+    var overdue = planned && planned < now.getTime();
+    var dayMs = 86400000;
+    return {
+      key:        String(r[0] || '').trim(),
+      planned:    planned || 0,
+      step:       String(r[2] || '').trim(),
+      how:        String(r[3] || '').trim(),
+      link:       String(r[5] || ''),
+      forPc:      String(r[6] || '').trim(),
+      doerEmail:  String(r[8] || '').trim() || String(r[7] || '').trim(),
+      doerName:   String(r[9] || '').trim() || String(r[4] || '').trim(),
+      overdue:    overdue,
+      daysOverdue: overdue ? Math.floor((now.getTime() - planned) / dayMs) : 0
+    };
+  }).slice(0, CRM_PENDING_CAP).sort(function (a, b) {
+    if (a.overdue !== b.overdue) return a.overdue ? -1 : 1;
+    return a.planned - b.planned;
+  });
+}
+
+/* ---- FMS pipeline + KPIs ---- */
+
+var WALKIN_STAGES = [
+  { id: 'new',        label: 'New' },
+  { id: 'called',     label: 'Called (S1)' },
+  { id: 'converted1', label: 'Converted at S1' },
+  { id: 'followup',   label: 'In follow-up' },
+  { id: 'visited',    label: 'Visited (S5)' },
+  { id: 'sold',       label: 'Converted' }
+];
+var NBD_STAGES = [
+  { id: 'new',        label: 'New' },
+  { id: 'called',     label: 'Called (S1)' },
+  { id: 'interested', label: 'Interested' },
+  { id: 'followup',   label: 'In follow-up' },
+  { id: 'visited',    label: 'Visited' }
+];
+
+/**
+ * Builds the per-stage count by reading the Data tab's step-submissions
+ * for each enquiry and deriving a current stage. Not exact in all cases
+ * (the FMS formulas have subtle rules) but close enough for a dashboard
+ * stage count — the real source of truth for a single enquiry remains its
+ * row in the FMS tab (which the user can open via the link).
+ */
+function buildFmsPipeline_(form, pending, streamKey) {
+  var data = {}; // key -> { S1: 'Yes'|'No'|null, S2: ..., ... }
+  var ss;
+  try { ss = SpreadsheetApp.openById(form.sourceId || ''); } catch (e) {} // noop, we re-read below
+  // We'll derive stage from pending + form heuristics instead of re-opening.
+  // pending has step names per key; absence of pending means either not-started or already-converted.
+  var pendingByKey = {};
+  pending.forEach(function (p) { (pendingByKey[p.key] = pendingByKey[p.key] || []).push(p); });
+
+  var stages = streamKey === 'walkin' ? WALKIN_STAGES : NBD_STAGES;
+  var buckets = {};
+  stages.forEach(function (s) { buckets[s.id] = 0; });
+
+  form.forEach(function (rec) {
+    var ps = pendingByKey[rec.key] || [];
+    var stepNames = ps.map(function (p) { return p.step.toLowerCase(); });
+    // Rough stage derivation (good enough for a dashboard glance)
+    if (streamKey === 'walkin') {
+      if (stepNames.some(function (s) { return s.indexOf('converted at first') > -1; })) buckets.new++;
+      else if (stepNames.some(function (s) { return s.indexOf('follow up') > -1 || s.indexOf('2nd follow') > -1; })) buckets.followup++;
+      else if (stepNames.some(function (s) { return s.indexOf('customer visit') > -1 || s.indexOf('ready to visit') > -1; })) buckets.called++;
+      else if (stepNames.some(function (s) { return s.indexOf('convert to a sale') > -1; })) buckets.visited++;
+      else if (stepNames.some(function (s) { return s.indexOf('meca') > -1; })) buckets.sold++;
+      else buckets.converted1++;              // no pending steps — either converted at S1 or workflow ended
+    } else { // nbd
+      if (stepNames.some(function (s) { return s.indexOf('sales co-ordinator') > -1 || s.indexOf('sales coordinator') > -1; })) buckets.new++;
+      else if (stepNames.some(function (s) { return s.indexOf('first follow') > -1 || s.indexOf('second follow') > -1; })) buckets.followup++;
+      else if (stepNames.some(function (s) { return s.indexOf('interested in visiting') > -1; })) buckets.interested++;
+      else if (stepNames.some(function (s) { return s.indexOf('visit the store') > -1; })) buckets.called++;
+      else if (stepNames.some(function (s) { return s.indexOf('enquiry form') > -1 || s.indexOf('fill the') > -1; })) buckets.visited++;
+      else buckets.called++;                  // no pending — call presumably done, workflow ended
+    }
+  });
+
+  return stages.map(function (s) { return { id: s.id, label: s.label, count: buckets[s.id] }; });
+}
+
+function computeFmsKpis_(ss, form, pending, streamKey) {
+  var overdue = pending.filter(function (p) { return p.overdue; }).length;
+  var byDoer = {};
+  pending.forEach(function (p) { byDoer[p.doerName || 'Unassigned'] = (byDoer[p.doerName || 'Unassigned'] || 0) + 1; });
+  // Simple conversion signal: the Data tab's S1 Yes count (converted at first meeting for Walk-In;
+  // for NBD, S1 Yes means the coordinator got a productive call).
+  var converted = 0;
+  try {
+    var dataSh = ss.getSheetByName('Data');
+    if (dataSh && dataSh.getLastRow() > 1) {
+      var yesCol = streamKey === 'walkin' ? 3 : 14; // Walk-In: D (col 4, idx 3); NBD: O (col 15, idx 14)
+      var dataRows = dataSh.getRange(2, 1, dataSh.getLastRow() - 1, Math.max(yesCol + 1, 15)).getDisplayValues();
+      converted = dataRows.filter(function (r) {
+        var step = String(r[1] || '').trim();
+        return step === 'S1' && String(r[yesCol] || '').trim().toLowerCase() === 'yes';
+      }).length;
+    }
+  } catch (e) { /* optional metric */ }
+  return {
+    total: form.length,
+    openFollowups: pending.length,
+    overdue: overdue,
+    converted: converted,
+    conversionRate: form.length ? Math.round((converted / form.length) * 100) : 0,
+    byDoer: Object.keys(byDoer).map(function (k) { return { name: k, count: byDoer[k] }; })
+      .sort(function (a, b) { return b.count - a.count; })
+  };
+}
+
+/* ---- MECA KPIs ---- */
+
+function emptyMecaKpis_() {
+  return { total: 0, converted: 0, open: 0, conversionRate: 0, avgTimeSpent: 0, bySalesperson: [], byArticle: [] };
+}
+
+function computeMecaKpis_(visits) {
+  var converted = visits.filter(function (v) { return v.converted; }).length;
+  var open = visits.length - converted;
+  var totalTime = visits.reduce(function (s, v) { return s + (v.timeSpent || 0); }, 0);
+  var bySp = {}, byArt = {};
+  visits.forEach(function (v) {
+    var sp = v.salesPerson || 'Unknown';
+    bySp[sp] = bySp[sp] || { visits: 0, converted: 0 };
+    bySp[sp].visits++; if (v.converted) bySp[sp].converted++;
+    var a = v.article || 'Unknown';
+    byArt[a] = byArt[a] || { visits: 0, converted: 0 };
+    byArt[a].visits++; if (v.converted) byArt[a].converted++;
+  });
+  var toList = function (m) {
+    return Object.keys(m).map(function (k) {
+      return { name: k, visits: m[k].visits, converted: m[k].converted,
+               rate: m[k].visits ? Math.round((m[k].converted / m[k].visits) * 100) : 0 };
+    }).sort(function (a, b) { return b.visits - a.visits; });
+  };
+  return {
+    total: visits.length, converted: converted, open: open,
+    conversionRate: visits.length ? Math.round((converted / visits.length) * 100) : 0,
+    avgTimeSpent: visits.length ? Math.round(totalTime / visits.length) : 0,
+    bySalesperson: toList(bySp), byArticle: toList(byArt)
+  };
 }
 
 /**

@@ -129,16 +129,22 @@ function drawTab(body, dash, leads, ctx, root) {
 /* ---------- Overview tab ---------- */
 
 function drawOverview(body, dash, leads, ctx, root, goto) {
-  const k = dash.kpis;
-  const total = (leads?.leads?.length || 0) + k.openTotal;
+  // Prefer the structured per-sheet KPIs from rawSheets (the direct-read path).
+  // The snapshot path only sees FMS-registered systems, so NBD/Walk-In/MECA
+  // KPIs are empty there — rawSheets has the real numbers.
+  const kLead = dash.kpis.leads;
+  const walkin = streamSummary(dash.rawSheets?.enquiry);
+  const nbd    = streamSummary(dash.rawSheets?.nbd);
+  const meca   = streamSummary(dash.rawSheets?.meca);
+  const total = (leads?.leads?.length || 0) + walkin.open + nbd.open + meca.open;
   body.replaceChildren(...[
     h('p', { class: 'muted-sm' }, `${total} active CRM item${total === 1 ? '' : 's'} across all sources · data as of ${fmt(dash.builtAt)}`),
     h('div', { class: 'kpis' },
-      tile('Open leads', k.leads.open, k.leads.open ? 'amber' : '', `${k.leads.total} total`),
-      tile('Walk-in enquiries', k.enquiry.open, k.enquiry.overdue ? 'red' : (k.enquiry.open ? 'amber' : ''), `${k.enquiry.overdue} overdue`),
-      tile('NBD follow-ups', k.nbd.open, k.nbd.overdue ? 'red' : (k.nbd.open ? 'amber' : ''), `${k.nbd.overdue} overdue`),
-      tile('MECA follow-ups', k.meca.open, k.meca.overdue ? 'red' : (k.meca.open ? 'amber' : ''), `${k.meca.overdue} overdue`),
-      tile('Converted leads', k.leads.converted, 'green')),
+      tile('Open leads', kLead.open, kLead.open ? 'amber' : '', `${kLead.total} total`),
+      tile('Walk-in open', walkin.open, walkin.overdue ? 'red' : (walkin.open ? 'amber' : ''), `${walkin.overdue} overdue`),
+      tile('NBD open', nbd.open, nbd.overdue ? 'red' : (nbd.open ? 'amber' : ''), `${nbd.overdue} overdue`),
+      tile('MECA visits', meca.total, meca.total ? '' : '', `${meca.converted || 0} converted`),
+      tile('Converted leads', kLead.converted, 'green')),
 
     // Lead-status mini breakdown
     h('section', { class: 'ca-box' },
@@ -231,125 +237,303 @@ function recentLeadsSection(leads, goto) {
 }
 
 function streamHighlights(dash, key, label, goto) {
-  const stream = dash.streams[key] || [];
-  if (!stream.length) return null;
-  const top = stream.slice(0, 3);
+  // Take the top-3 overdue items from the raw sheet's pending queue
+  const raw = dash.rawSheets && dash.rawSheets[key];
+  if (!raw || !raw.configured || raw.error) return null;
+  if (key === 'meca') return null;                      // MECA has no pending queue (log-only)
+  const pending = raw.pending || [];
+  if (!pending.length) return null;
+  const top = pending.slice(0, 3);
   return h('section', { class: 'ca-box' },
     h('div', { class: 'ca-row' }, h('h2', { class: 'section-title' }, `${label} — chase first`),
       h('a', { href: '#', class: 'link-btn', onclick: (e) => { e.preventDefault(); goto(key); } }, 'See all →')),
-    h('ul', { class: 'ca-task-list' }, top.map((t) => streamRow(t))));
+    h('ul', { class: 'ca-task-list' }, top.map((p) => pendingRow(p, p.doerName || 'Unassigned'))));
+}
+
+// Compact summary of a stream's rawSheets entry for Overview KPI tiles.
+// Works for both FMS streams (walkin/nbd) and MECA.
+function streamSummary(raw) {
+  if (!raw || !raw.configured || raw.error) return { open: 0, overdue: 0, total: 0, converted: 0 };
+  if (raw.streamKey === 'meca') {
+    return { open: raw.kpis?.open || 0, overdue: 0, total: raw.kpis?.total || 0, converted: raw.kpis?.converted || 0 };
+  }
+  return { open: raw.kpis?.openFollowups || 0, overdue: raw.kpis?.overdue || 0,
+           total: raw.kpis?.total || 0, converted: raw.kpis?.converted || 0 };
 }
 
 /* ---------- Stream tab (Enquiry / NBD / MECA) ---------- */
 
 function drawStream(body, dash, key, label, subtitle) {
-  const stream = dash.streams[key] || [];
-  const matched = dash.matched && dash.matched[key];
   const raw = (dash.rawSheets && dash.rawSheets[key]) || { configured: false };
 
-  // Nothing matches in the Registry AND no direct sheet configured.
-  if (!stream.length && !matched && !raw.configured) {
+  if (!raw.configured) {
     body.replaceChildren(h('section', { class: 'ca-box' },
-      h('h2', { class: 'section-title' }, `${label} — not found`),
-      h('p', {}, `No FMS named ${label} in the Registry, and no sheet ID set in Script Properties (${propNameFor(key)}).`),
-      h('p', { class: 'muted-sm' }, `Either register it as an FMS (so the matcher picks it up) or set ${propNameFor(key)} in the Apps Script editor to the spreadsheet ID — the tab will then show rows directly from that sheet.`)));
+      h('h2', { class: 'section-title' }, `${label} — not configured`),
+      h('p', {}, `No sheet ID set in Script Properties (${propNameFor(key)}).`),
+      h('p', { class: 'muted-sm' }, `Set ${propNameFor(key)} in the Apps Script editor to the ${label} spreadsheet ID and make sure mis@pratapjewellers.in can open the sheet, then reload.`)));
+    return;
+  }
+  if (raw.error) {
+    body.replaceChildren(h('section', { class: 'ca-box' },
+      h('h2', { class: 'section-title' }, `${label} — could not open sheet`),
+      h('p', {}, h('b', {}, 'Error: '), raw.error),
+      h('p', { class: 'muted-sm' }, `Check that ${propNameFor(key)} is correct and the sheet is shared with mis@pratapjewellers.in.`)));
     return;
   }
 
-  const k = dash.kpis[key];
-  const overdue = stream.filter((t) => t.status === 'overdue');
-
-  // Group by person (FMS snapshot path)
-  const byPerson = {};
-  stream.forEach((t) => (t.who.length ? t.who : [{ email: '__unassigned__', name: 'Unassigned', registered: false }]).forEach((w) => {
-    (byPerson[w.email] = byPerson[w.email] || { name: w.name, email: w.email, registered: w.registered, tasks: [] }).tasks.push(t);
-  }));
-  const groups = Object.values(byPerson).sort((a, b) =>
-    b.tasks.filter((t) => t.status === 'overdue').length - a.tasks.filter((t) => t.status === 'overdue').length
-    || b.tasks.length - a.tasks.length);
-
-  const children = [
-    h('p', { class: 'muted-sm' }, subtitle),
-    h('div', { class: 'kpis' },
-      tile('Open (from FMS)', k.open, k.open ? 'amber' : ''),
-      tile('Overdue', k.overdue, k.overdue ? 'red' : ''),
-      tile('People involved', k.people),
-      raw.configured && !raw.error ? tile('Rows in sheet', raw.totalRows) : null),
-
-    // FMS snapshot section (only shown when there's snapshot data)
-    stream.length ? h('section', { class: 'ca-box' },
-      h('h2', { class: 'section-title' }, 'Follow-ups (from FMS snapshot)'),
-      overdue.length ? h('div', { class: 'ca-row' }, h('span', { class: 'pill pill-red' }, `${overdue.length} overdue`)) : null,
-      groups.length ? h('div', { class: 'pc-bucket-body' }, groups.map((g) => h('div', { class: 'pc-person' },
-        h('div', { class: 'pc-person-head' },
-          g.registered
-            ? h('a', { href: `#person/${encodeURIComponent(g.email)}`, class: 'pc-name' }, g.name)
-            : h('b', { class: 'muted-sm' }, g.name),
-          h('span', { class: 'muted-sm' }, `${g.tasks.length} item${g.tasks.length === 1 ? '' : 's'}`)),
-        h('ul', { class: 'ca-task-list' }, g.tasks.map((t) => streamRow(t, { showPerson: false }))))))
-        : h('p', { class: 'empty' }, `No open ${label} follow-ups in the snapshot for this range.`)) : null,
-
-    // Raw sheet section (always shown when configured)
-    rawSheetSection(raw, label, key),
-  ];
-
-  body.replaceChildren(...children.filter(Boolean));
+  if (key === 'meca') drawMecaStream(body, raw, label);
+  else drawFmsStream(body, raw, label, key);
 }
 
 function propNameFor(key) {
   return { enquiry: 'CRM_WALKIN_ID', nbd: 'CRM_NBD_ID', meca: 'CRM_MECA_ID' }[key] || '';
 }
 
-function rawSheetSection(raw, label, key) {
-  if (!raw.configured) {
-    return h('section', { class: 'ca-box' },
-      h('h2', { class: 'section-title' }, 'Direct from the sheet'),
-      h('p', { class: 'muted-sm' },
-        `Not configured. Set Script Property ${propNameFor(key)} in the Apps Script editor to the ${label} spreadsheet ID and reload.`));
-  }
-  if (raw.error) {
-    return h('section', { class: 'ca-box' },
-      h('h2', { class: 'section-title' }, 'Direct from the sheet'),
-      h('p', {}, h('b', {}, 'Could not open the sheet: '), raw.error),
-      h('p', { class: 'muted-sm' }, `Check that ${propNameFor(key)} is correct and that mis@pratapjewellers.in has access to the sheet.`));
-  }
-  if (!raw.rows.length) {
-    return h('section', { class: 'ca-box' },
-      h('h2', { class: 'section-title' }, `Direct from ${raw.name} · ${raw.tab}`),
-      h('p', { class: 'empty' }, 'Sheet is empty (no data rows after the header).'));
-  }
-  // Render a scrollable table of the first N rows.
-  const thead = h('thead', {}, h('tr', {},
-    raw.header.map((hd, i) => h('th', {}, hd || `(col ${i + 1})`))));
-  const tbody = h('tbody', {}, raw.rows.map((row) =>
-    h('tr', {}, row.map((cell) => h('td', {}, String(cell || '').slice(0, 120))))));
-  return h('section', { class: 'ca-box' },
-    h('div', { class: 'ca-row' },
-      h('h2', { class: 'section-title' }, `Direct from ${raw.name} · ${raw.tab}`),
-      h('span', { class: 'pill pill-gray' }, `${raw.totalRows} row${raw.totalRows === 1 ? '' : 's'}${raw.truncated ? ` — first ${raw.cap} shown` : ''}`)),
-    h('p', { class: 'muted-sm' },
-      'Raw first-tab rows from the configured sheet. Tell me which columns matter and I’ll build a proper per-record view (filters, pipeline, follow-ups).'),
-    h('div', { class: 'ca-table-wrap' },
-      h('table', { class: 'ca-table' }, thead, tbody)));
+/* ---------- Walk-In / NBD stream render ---------- */
+
+function drawFmsStream(body, raw, label, key) {
+  const k = raw.kpis;
+  const children = [
+    h('p', { class: 'muted-sm' }, `${raw.name} · ${raw.form.length} enquir${raw.form.length === 1 ? 'y' : 'ies'} total`),
+
+    // KPI row
+    h('div', { class: 'kpis' },
+      tile('Enquiries', k.total),
+      tile('Open follow-ups', k.openFollowups, k.openFollowups ? 'amber' : ''),
+      tile('Overdue', k.overdue, k.overdue ? 'red' : ''),
+      tile('Converted at S1', k.converted, k.converted ? 'green' : ''),
+      tile('S1 conversion', `${k.conversionRate}%`, k.conversionRate >= 25 ? 'green' : k.conversionRate >= 10 ? 'amber' : '')),
+
+    // Pipeline board
+    pipelineSection(raw.pipeline, raw.form.length),
+
+    // Pending follow-ups (DB_Format queue)
+    pendingSection(raw.pending, k.byDoer, label),
+
+    // All enquiries table
+    recordsSection(raw.form, label, key),
+  ];
+  body.replaceChildren(...children.filter(Boolean));
 }
 
-function streamRow(t, opts) {
-  opts = opts || {};
-  const tone = t.status === 'overdue' ? (t.daysOverdue >= 14 ? 'red' : t.daysOverdue >= 7 ? 'red' : 'amber') : '';
-  const ageText = t.status === 'overdue'
-    ? (t.daysOverdue === 0 ? 'overdue today' : `${t.daysOverdue} day${t.daysOverdue === 1 ? '' : 's'} overdue`)
-    : `due ${fmtDate(t.planned)}`;
-  const who = (t.who || []).filter((w) => w.registered).map((w) => w.name).join(', ') || 'unassigned';
-  const url = safeUrl(t.url);
+function pipelineSection(stages, total) {
+  return h('section', { class: 'ca-box crm-pipeline-box' },
+    h('h2', { class: 'section-title' }, 'Pipeline'),
+    h('p', { class: 'muted-sm' }, 'Where each enquiry currently sits in the workflow. Derived from the pending-step queue.'),
+    h('div', { class: 'crm-pipeline' }, stages.map((s, i) => h('div', { class: 'crm-stage' },
+      h('div', { class: 'crm-stage-count' }, String(s.count)),
+      h('div', { class: 'crm-stage-label' }, s.label),
+      total ? h('div', { class: 'crm-stage-bar' },
+        h('div', { class: 'crm-stage-fill', style: `width: ${Math.min(100, Math.round(s.count / total * 100))}%` })) : null))));
+}
+
+function pendingSection(pending, byDoer, label) {
+  if (!pending.length) {
+    return h('section', { class: 'ca-box' },
+      h('h2', { class: 'section-title' }, 'Pending follow-ups'),
+      h('p', { class: 'empty' }, 'Nothing pending — every enquiry is up to date on its current step.'));
+  }
+  // Group by doer
+  const byDoerMap = {};
+  pending.forEach((p) => {
+    const key = p.doerName || 'Unassigned';
+    (byDoerMap[key] = byDoerMap[key] || { name: key, items: [] }).items.push(p);
+  });
+  const groups = Object.values(byDoerMap).sort((a, b) => b.items.length - a.items.length);
+
+  return h('section', { class: 'ca-box' },
+    h('div', { class: 'ca-row' },
+      h('h2', { class: 'section-title' }, 'Pending follow-ups'),
+      h('span', { class: 'pill pill-amber' }, `${pending.length} total`),
+      pending.filter((p) => p.overdue).length
+        ? h('span', { class: 'pill pill-red' }, `${pending.filter((p) => p.overdue).length} overdue`) : null),
+    h('p', { class: 'muted-sm' }, 'The ready-made queue from DB_Format. Oldest overdue items first.'),
+    h('div', { class: 'pc-bucket-body' }, groups.map((g) => h('div', { class: 'pc-person' },
+      h('div', { class: 'pc-person-head' },
+        h('b', {}, g.name), h('span', { class: 'muted-sm' }, `${g.items.length} item${g.items.length === 1 ? '' : 's'}`)),
+      h('ul', { class: 'ca-task-list' }, g.items.map((p) => pendingRow(p, g.name)))))));
+}
+
+function pendingRow(p, doerName) {
+  const customer = customerFromKey(p.key);
+  const tone = p.overdue ? (p.daysOverdue >= 7 ? 'red' : 'amber') : '';
+  const ageText = p.overdue
+    ? (p.daysOverdue === 0 ? 'overdue today' : `${p.daysOverdue} day${p.daysOverdue === 1 ? '' : 's'} overdue`)
+    : `due ${fmtDate(p.planned)}`;
+  const link = safeUrl(p.link);
   return h('li', { class: `ca-task ${tone ? `ca-task-${tone}` : ''}` },
     h('div', { class: 'ca-task-main' },
-      h('span', { class: 'ca-task-text' }, t.task || t.label || t.key),
-      url ? h('a', { class: 'ca-task-open', href: url, target: '_blank', rel: 'noopener', title: 'Open in source sheet' }, '↗') : null),
+      h('span', { class: 'ca-task-text' }, p.step),
+      link ? h('a', { class: 'ca-task-open', href: link, target: '_blank', rel: 'noopener', title: 'Open follow-up form' }, '↗') : null),
+    h('div', { class: 'ca-task-subject' },
+      h('b', {}, customer.name || '—'),
+      customer.phone ? h('span', { class: 'muted-sm' }, ` · ${customer.phone}`) : null,
+      customer.product ? h('span', { class: 'pill pill-gray' }, customer.product) : null),
+    p.how ? h('div', { class: 'ca-task-details' },
+      h('span', { class: 'ca-task-detail' }, h('span', { class: 'ca-task-detail-k' }, 'How:'),
+        h('span', { class: 'ca-task-detail-v' }, ` ${p.how}`))) : null,
     h('div', { class: 'ca-task-meta' },
-      h('span', { class: 'ca-task-sys' }, t.system),
-      t.step != null ? h('span', { class: 'pill pill-gray' }, `Step ${t.step + 1}`) : null,
-      h('span', { class: `pill pill-${tone || 'gray'}` }, ageText),
-      opts.showPerson ? h('span', {}, `→ ${who}`) : null));
+      h('span', { class: `pill pill-${tone || 'amber'}` }, ageText),
+      link ? h('a', { href: link, target: '_blank', rel: 'noopener', class: 'ca-copy' }, '✎ Open form') : null,
+      h('button', { type: 'button', class: 'ca-copy', title: 'Copy follow-up message',
+        onclick: (ev) => copyCrmFollowup(ev, p, customer, doerName) }, '✎ Copy follow-up')));
+}
+
+/** "First Last-9876543210-Mangalsutra" -> {name, phone, product} */
+function customerFromKey(key) {
+  const m = /^(.*?)-(\d{6,})-(.*)$/.exec(key || '');
+  return m ? { name: m[1].trim(), phone: m[2], product: m[3].trim() } : { name: key, phone: '', product: '' };
+}
+
+function copyCrmFollowup(ev, p, customer, doerName) {
+  const msg = `Hi ${doerName && doerName !== 'Unassigned' ? doerName : 'team'}, following up on "${p.step}" for ${customer.name} (${customer.phone})${customer.product ? ` — ${customer.product}` : ''}. ${p.overdue ? (p.daysOverdue === 0 ? 'Overdue today.' : `Overdue ${p.daysOverdue} day${p.daysOverdue === 1 ? '' : 's'}.`) : `Due ${fmtDate(p.planned)}.`}${p.how ? ` ${p.how}` : ''} Where are we on this?`;
+  const done = () => {
+    const btn = ev.currentTarget; const prev = btn.textContent;
+    btn.textContent = '✓ Copied'; btn.disabled = true;
+    setTimeout(() => { btn.textContent = prev; btn.disabled = false; }, 1500);
+  };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(msg).then(done).catch(done);
+  else done();
+}
+
+function recordsSection(records, label, key) {
+  if (!records.length) {
+    return h('section', { class: 'ca-box' },
+      h('h2', { class: 'section-title' }, `All ${label} enquiries`),
+      h('p', { class: 'empty' }, 'No enquiries logged yet.'));
+  }
+  // Simple filter state inside this closure
+  const filterState = { q: '', product: '', customerType: '' };
+  const products = [...new Set(records.map((r) => r.enquiryFor).filter(Boolean))].sort();
+  const search = h('input', { class: 'search', type: 'search', placeholder: 'Find enquiry by name, phone, product…', 'aria-label': 'Search enquiries',
+    oninput: (e) => { filterState.q = e.target.value.trim().toLowerCase(); redraw(); } });
+  const productSel = h('select', { 'aria-label': 'Product', onchange: (e) => { filterState.product = e.target.value; redraw(); } },
+    h('option', { value: '' }, 'All products'),
+    products.map((p) => h('option', { value: p }, p)));
+  const typeSel = h('select', { 'aria-label': 'Customer type', onchange: (e) => { filterState.customerType = e.target.value; redraw(); } },
+    h('option', { value: '' }, 'All customers'),
+    h('option', { value: 'New Customer' }, 'New'),
+    h('option', { value: 'Repeated Customer' }, 'Repeat'));
+  const body = h('div', {});
+
+  function redraw() {
+    const shown = records.filter((r) =>
+      (!filterState.product || r.enquiryFor === filterState.product) &&
+      (!filterState.customerType || r.customerType === filterState.customerType) &&
+      (!filterState.q || `${r.name} ${r.mobile} ${r.enquiryFor} ${r.handledBy} ${r.comment}`.toLowerCase().includes(filterState.q)));
+    const rows = shown.slice(0, 100);  // UI cap; full count shown separately
+    body.replaceChildren(
+      h('p', { class: 'muted-sm' }, `Showing ${rows.length} of ${shown.length} (of ${records.length} total)`),
+      h('div', { class: 'ca-table-wrap' },
+        h('table', { class: 'ca-table' },
+          h('thead', {}, h('tr', {},
+            h('th', {}, 'Date'),
+            h('th', {}, 'Customer'),
+            h('th', {}, 'Phone'),
+            h('th', {}, 'Enquiry'),
+            h('th', {}, 'Purity'),
+            h('th', {}, key === 'walkin' ? 'Visited' : 'Contacted'),
+            h('th', {}, 'Type'),
+            h('th', {}, 'Handled'),
+            h('th', {}, key === 'walkin' ? 'Assigned' : 'Priority'))),
+          h('tbody', {}, rows.map((r) => h('tr', {},
+            h('td', {}, fmtDate(r.at)),
+            h('td', {}, r.name),
+            h('td', {}, r.mobile),
+            h('td', {}, r.enquiryFor),
+            h('td', {}, r.purity),
+            h('td', {}, fmtDateOnly(r.dateColumn)),
+            h('td', {}, pillType(r.customerType)),
+            h('td', {}, r.handledBy),
+            h('td', {}, key === 'walkin' ? r.assignTo : pillPriority(r.priority))))))));
+  }
+  redraw();
+
+  return h('section', { class: 'ca-box' },
+    h('h2', { class: 'section-title' }, `All ${label} enquiries`),
+    h('div', { class: 'ca-grid' }, search, productSel, typeSel),
+    body);
+}
+
+function pillType(t) {
+  if (!t) return '';
+  return h('span', { class: `pill pill-${t.includes('Repeat') ? 'green' : 'gray'}` }, t.includes('Repeat') ? 'Repeat' : 'New');
+}
+function pillPriority(p) {
+  if (!p) return h('span', { class: 'muted-sm' }, '—');
+  const tone = p === 'High' ? 'red' : p === 'Medium' ? 'amber' : 'gray';
+  return h('span', { class: `pill pill-${tone}` }, p);
+}
+
+/* ---------- MECA stream render ---------- */
+
+function drawMecaStream(body, raw, label) {
+  const k = raw.kpis;
+  if (!k.total) {
+    body.replaceChildren(h('section', { class: 'ca-box' },
+      h('h2', { class: 'section-title' }, `${label} — no visits logged yet`),
+      h('p', {}, `${raw.name} is empty. Once the MECA Google Form starts receiving submissions, this tab will show visit counts, conversion rate, average time spent, and a per-salesperson / per-article breakdown.`)));
+    return;
+  }
+  const children = [
+    h('p', { class: 'muted-sm' }, `${raw.name} · ${k.total} visit${k.total === 1 ? '' : 's'} logged`),
+    h('div', { class: 'kpis' },
+      tile('Total visits', k.total),
+      tile('Converted', k.converted, k.converted ? 'green' : ''),
+      tile('Open', k.open, k.open ? 'amber' : ''),
+      tile('Conversion', `${k.conversionRate}%`, k.conversionRate >= 25 ? 'green' : k.conversionRate >= 10 ? 'amber' : ''),
+      tile('Avg time', `${k.avgTimeSpent} min`)),
+
+    h('div', { class: 'vs-grid' },
+      spBreakdown('By salesperson', k.bySalesperson),
+      spBreakdown('By article', k.byArticle)),
+
+    recentVisitsSection(raw.visits),
+  ];
+  body.replaceChildren(...children.filter(Boolean));
+}
+
+function spBreakdown(title, rows) {
+  if (!rows.length) return h('div', { class: 'vs-card' }, h('h3', { class: 'section-title' }, title), h('p', { class: 'empty' }, 'No data.'));
+  return h('div', { class: 'vs-card' },
+    h('h3', { class: 'section-title' }, title),
+    h('div', { class: 'ca-table-wrap' },
+      h('table', { class: 'ca-table' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', { class: 'num' }, 'Visits'), h('th', { class: 'num' }, 'Converted'), h('th', { class: 'num' }, 'Rate'))),
+        h('tbody', {}, rows.map((r) => h('tr', {},
+          h('td', {}, r.name),
+          h('td', { class: 'num' }, String(r.visits)),
+          h('td', { class: 'num' }, String(r.converted)),
+          h('td', { class: 'num' }, `${r.rate}%`)))))));
+}
+
+function recentVisitsSection(visits) {
+  const shown = visits.slice(0, 50);
+  return h('section', { class: 'ca-box' },
+    h('h2', { class: 'section-title' }, 'Recent visits'),
+    h('div', { class: 'ca-table-wrap' },
+      h('table', { class: 'ca-table' },
+        h('thead', {}, h('tr', {},
+          h('th', {}, 'Date'), h('th', {}, 'Customer'), h('th', {}, 'Phone'),
+          h('th', {}, 'Salesperson'), h('th', {}, 'Article'), h('th', {}, 'Purity'),
+          h('th', { class: 'num' }, 'Mins'), h('th', {}, 'Voucher'), h('th', {}, 'Status'))),
+        h('tbody', {}, shown.map((v) => h('tr', {},
+          h('td', {}, fmtDate(v.at)),
+          h('td', {}, `${v.firstName} ${v.lastName}`.trim()),
+          h('td', {}, v.mobile),
+          h('td', {}, v.salesPerson),
+          h('td', {}, v.article),
+          h('td', {}, v.purity),
+          h('td', { class: 'num' }, String(v.timeSpent)),
+          h('td', {}, v.voucher || '—'),
+          h('td', {}, h('span', { class: `pill pill-${v.converted ? 'green' : 'gray'}` }, v.converted ? 'Converted' : 'Open'))))))));
+}
+
+// Date-only formatter (strings come as dd/MM/yyyy or Date depending on tab)
+function fmtDateOnly(v) {
+  if (!v) return '—';
+  if (typeof v === 'string') return v.split(' ')[0] || v; // "03/12/2026 17:19" -> "03/12/2026"
+  return fmtDate(v);
 }
 
 /* ---------- Leads tab (richer than before) ---------- */
