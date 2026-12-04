@@ -55,43 +55,16 @@ function fetchLeads(ctx, force) {
   leadsMemo = { p, ts: Date.now() };
   return p;
 }
-function fetchDashSummary(ctx, force) {
-  const key = `${state.from}|${state.to}|${state.showAll ? 1 : 0}`;
-  const hit = dashSummaryMemo.get(key);
+/** Fetch one stream's summary. Each call is independently cached client-side. */
+function fetchStreamSummary(ctx, streamKey, force) {
+  const key = `summary|${streamKey}|${state.from}|${state.to}|${state.showAll ? 1 : 0}`;
+  const hit = dashStreamMemo.get(key);
   if (!force && hit && Date.now() - hit.ts < MEMO_TTL) return hit.p;
-
-  // Overview does THREE parallel backend calls (one per stream) instead of a
-  // single call that reads all three sheets serially. Each stream hits its
-  // own server-side cache independently; the slowest wall-clock time is now
-  // max(perStream), not sum(perStream). On a cold cache this drops Overview
-  // from 3-9s to 1-3s. One of the three fetches also carries lead counts
-  // (walkin, chosen arbitrarily) so a fourth round-trip isn't needed.
-  const sharedArgs = { session: ctx.session, from: state.from, to: state.to, mode: 'summary', showAll: state.showAll };
-  const perStream = (streamKey) => callApi('crmDashboard', { ...sharedArgs, streamKey });
-  const walkinP = perStream('enquiry');
-  const nbdP    = perStream('nbd');
-  const mecaP   = perStream('meca');
-  const leadsP  = callApi('crmDashboard', sharedArgs);          // leads live on the no-stream summary call
-
-  const p = Promise.all([walkinP, nbdP, mecaP, leadsP])
-    .then(([walkin, nbd, meca, full]) => {
-      // Fold the three per-stream responses into the shape the rest of the UI expects.
-      const rawSheets = {
-        enquiry: walkin.rawSheets?.enquiry || { configured: false, propName: 'CRM_WALKIN_ID', streamKey: 'walkin' },
-        nbd:     nbd.rawSheets?.nbd         || { configured: false, propName: 'CRM_NBD_ID',    streamKey: 'nbd' },
-        meca:    meca.rawSheets?.meca       || { configured: false, propName: 'CRM_MECA_ID',   streamKey: 'meca' },
-      };
-      const timings = {
-        walkin: walkin.timings, nbd: nbd.timings, meca: meca.timings, leads: full.timings
-      };
-      return {
-        ok: true, rawSheets, kpis: full.kpis, streams: full.streams || { enquiry: [], nbd: [], meca: [] },
-        canShowAll: full.canShowAll, showAll: full.showAll, user: full.user,
-        builtAt: full.builtAt, timings
-      };
-    })
-    .catch((e) => { dashSummaryMemo.delete(key); throw e; });
-  dashSummaryMemo.set(key, { p, ts: Date.now() });
+  const p = callApi('crmDashboard', {
+    session: ctx.session, from: state.from, to: state.to,
+    mode: 'summary', streamKey, showAll: state.showAll,
+  }).catch((e) => { dashStreamMemo.delete(key); throw e; });
+  dashStreamMemo.set(key, { p, ts: Date.now() });
   return p;
 }
 function fetchDashStream(ctx, streamKey, force) {
@@ -111,7 +84,7 @@ function fetchDashStream(ctx, streamKey, force) {
 export function renderCrm(root, ctx, leadId) {
   if (leadId) { renderDetail(root, ctx, leadId); return; }
 
-  const body = h('div', { class: 'page-body' }, loadingBox('Loading CRM…'));
+  const body = h('div', { class: 'page-body' });
   root.replaceChildren(
     h('section', { class: 'page-head' },
       h('h1', {}, '\u{1F4D2} CRM'),
@@ -120,36 +93,29 @@ export function renderCrm(root, ctx, leadId) {
     tabStrip(root, ctx),
     body);
 
-  // Fetch only what the active tab actually needs. This is the main speed fix:
-  // Overview used to pull all three sheets' full data on every load; now it
-  // fetches a lean "summary" (counts only). Stream tabs fetch only their own
-  // stream. Leads/Integrations don't touch the dashboard at all.
-  const need = computeNeed(state.tab);
-
-  const promises = [];
-  promises.push(need.summary ? fetchDashSummary(ctx).catch((e) => ({ __err: e })) : Promise.resolve(null));
-  promises.push(need.stream  ? fetchDashStream(ctx, need.stream).catch((e) => ({ __err: e })) : Promise.resolve(null));
-  promises.push(need.leads   ? fetchLeads(ctx).catch((e) => ({ __err: e })) : Promise.resolve(null));
-
-  Promise.all(promises).then(([summary, stream, leads]) => {
-    const err = (summary && summary.__err) || (stream && stream.__err) || (leads && leads.__err);
-    if (err) {
-      body.replaceChildren(h('div', { class: 'notice error' }, h('p', {}, errText(err)),
-        h('button', { type: 'button', class: 'btn-navy', onclick: () => renderCrm(root, ctx) }, 'Try again')));
-      return;
-    }
-    drawTab(body, { summary, stream, leads }, ctx, root);
-  });
+  // PROGRESSIVE RENDERING: Overview paints its shell immediately with skeleton
+  // slots, then fires 4 parallel fetches that each fill their own slot when
+  // they arrive. Nothing blocks on anything else — a slow NBD read doesn't
+  // keep Lead KPIs waiting. Stream/Leads tabs still fetch their own single
+  // thing and render when it arrives.
+  if (state.tab === 'overview') { renderOverviewProgressive(body, ctx, root); return; }
+  if (state.tab === 'integrations') { drawIntegrations(body); return; }
+  if (state.tab === 'leads') {
+    body.replaceChildren(loadingBox('Loading leads…'));
+    fetchLeads(ctx).then((leads) => drawLeads(body, leads, ctx, root))
+      .catch((e) => body.replaceChildren(errBox(e, () => renderCrm(root, ctx))));
+    return;
+  }
+  // Stream tabs (enquiry / nbd / meca)
+  body.replaceChildren(loadingBox(`Loading ${state.tab}…`));
+  fetchDashStream(ctx, state.tab).then((stream) =>
+    drawStream(body, stream, state.tab, { enquiry: 'Walk-in Enquiry', nbd: 'NBD', meca: 'MECA' }[state.tab], ctx, root)
+  ).catch((e) => body.replaceChildren(errBox(e, () => renderCrm(root, ctx))));
 }
 
-function computeNeed(tab) {
-  if (tab === 'overview')     return { summary: true, stream: null, leads: true };
-  if (tab === 'leads')        return { summary: false, stream: null, leads: true };
-  if (tab === 'enquiry')      return { summary: false, stream: 'enquiry', leads: false };
-  if (tab === 'nbd')          return { summary: false, stream: 'nbd',     leads: false };
-  if (tab === 'meca')         return { summary: false, stream: 'meca',    leads: false };
-  if (tab === 'integrations') return { summary: false, stream: null, leads: false };
-  return { summary: true, stream: null, leads: true };
+function errBox(e, retry) {
+  return h('div', { class: 'notice error' }, h('p', {}, errText(e)),
+    h('button', { type: 'button', class: 'btn-navy', onclick: retry }, 'Try again'));
 }
 
 function tabStrip(root, ctx) {
@@ -168,66 +134,124 @@ function tabStrip(root, ctx) {
     }, label)));
 }
 
-function drawTab(body, payload, ctx, root) {
-  const { summary, stream, leads } = payload;
+/**
+ * Progressive Overview: paints the shell (scope bar + 5 KPI tiles as
+ * skeletons + section placeholders) IMMEDIATELY, then fires 4 parallel
+ * independent fetches. Each fetch updates its own slot the moment it
+ * returns, so a slow stream never blocks the rest of the page.
+ */
+function renderOverviewProgressive(body, ctx, root) {
   const goto = (tab) => { state.tab = tab; renderCrm(root, ctx); };
-  switch (state.tab) {
-    case 'overview':     return drawOverview(body, summary, leads, ctx, root, goto);
-    case 'leads':        return drawLeads(body, leads, ctx, root);
-    case 'enquiry':      return drawStream(body, stream, 'enquiry', 'Walk-in Enquiry', ctx, root);
-    case 'nbd':          return drawStream(body, stream, 'nbd', 'NBD', ctx, root);
-    case 'meca':         return drawStream(body, stream, 'meca', 'MECA', ctx, root);
-    case 'integrations': return drawIntegrations(body);
-  }
-}
+  const scopeSlot    = h('div', {}, scopeBarPlaceholder(ctx));
+  const statusLine   = h('p', { class: 'muted-sm' }, 'Loading summary…');
+  const timingsSlot  = h('div', {});
+  const kpiSlot      = h('div', { class: 'kpis' },
+    skeletonTile('Open leads'), skeletonTile('Walk-in open'), skeletonTile('NBD open'),
+    skeletonTile('MECA visits'), skeletonTile('Converted leads'));
+  const leadBoxSlot  = h('div', {}, loadingBox('Loading lead pipeline…'));
+  const recentSlot   = h('div', {});
+  const walkinSlot   = h('div', {}, loadingBox('Loading Walk-in pipeline…'));
+  const nbdSlot      = h('div', {}, loadingBox('Loading NBD pipeline…'));
+  const introspectSlot = h('div', {},
+    (ctx.user && ['Admin', 'Owner', 'Manager', 'CRM'].indexOf(ctx.user.role) > -1)
+      ? introspectSection(ctx) : null);
 
-/* ---------- Overview tab ---------- */
+  body.replaceChildren(
+    scopeSlot, statusLine, timingsSlot, kpiSlot, leadBoxSlot, recentSlot,
+    walkinSlot, nbdSlot, introspectSlot);
 
-function drawOverview(body, summary, leads, ctx, root, goto) {
-  // summary comes back in "summary mode": per-stream KPIs + pipeline only (no
-  // big arrays). That's what makes Overview fast — the three sheets aren't
-  // re-read if we have the server-side cache from the last 3 minutes either.
-  const kLead = summary.kpis.leads;
-  const walkin = streamSummary(summary.rawSheets?.enquiry);
-  const nbd    = streamSummary(summary.rawSheets?.nbd);
-  const meca   = streamSummary(summary.rawSheets?.meca);
-  const total = (leads?.leads?.length || 0) + walkin.open + nbd.open + meca.open;
-  body.replaceChildren(...[
-    scopeBar(summary, ctx, root),
-    h('p', { class: 'muted-sm' }, `${total} active CRM item${total === 1 ? '' : 's'} across all sources · data as of ${fmt(summary.builtAt)}`),
-    timingsLine(summary, ctx),
-    h('div', { class: 'kpis' },
-      tile('Open leads', kLead.open, kLead.open ? 'amber' : '', `${kLead.total} total`),
-      tile('Walk-in open', walkin.open, walkin.overdue ? 'red' : (walkin.open ? 'amber' : ''), `${walkin.overdue} overdue`),
-      tile('NBD open', nbd.open, nbd.overdue ? 'red' : (nbd.open ? 'amber' : ''), `${nbd.overdue} overdue`),
-      tile('MECA visits', meca.total, meca.total ? '' : '', `${meca.converted || 0} converted`),
-      tile('Converted leads', kLead.converted, 'green')),
+  // Local counters so we can update the "N active CRM items" line as data arrives
+  const counts = { leads: 0, walkin: 0, nbd: 0, meca: 0, convertedLeads: 0 };
+  const timings = {};
+  const updateStatus = () => {
+    const total = counts.leads + counts.walkin + counts.nbd + counts.meca;
+    statusLine.textContent = `${total} active CRM item${total === 1 ? '' : 's'} across all sources`;
+  };
+  const updateTimings = () => {
+    if (!ctx.user || (ctx.user.role !== 'Admin' && ctx.user.role !== 'Owner')) return;
+    const flat = [];
+    Object.keys(timings).forEach((who) => Object.keys(timings[who] || {}).forEach((k) =>
+      flat.push({ label: `${who}:${k}`, ms: timings[who][k] })));
+    flat.sort((a, b) => b.ms - a.ms);
+    const top = flat.slice(0, 6).map((x) => `${x.label} ${x.ms}ms`).join(' · ');
+    if (top) timingsSlot.replaceChildren(h('p', { class: 'muted-sm crm-timings' }, `\u{1F552} Backend: ${top}`));
+  };
 
-    // Lead-status mini breakdown
-    h('section', { class: 'ca-box' },
+  // KPI re-render helper (rebuilds all 5 tiles from current counters)
+  const paintKpis = () => {
+    kpiSlot.replaceChildren(
+      tile('Open leads', counts.leads, counts.leads ? 'amber' : '', `${counts.leadsTotal || 0} total`),
+      tile('Walk-in open', counts.walkin, counts.walkinOverdue ? 'red' : (counts.walkin ? 'amber' : ''), `${counts.walkinOverdue || 0} overdue`),
+      tile('NBD open', counts.nbd, counts.nbdOverdue ? 'red' : (counts.nbd ? 'amber' : ''), `${counts.nbdOverdue || 0} overdue`),
+      tile('MECA visits', counts.mecaTotal || 0, '', `${counts.mecaConverted || 0} converted`),
+      tile('Converted leads', counts.convertedLeads, 'green'));
+  };
+
+  // --- Leads fetch (no sheet opens — fast) ---
+  fetchLeads(ctx).then((d) => {
+    const byStatus = {};
+    LEAD_STATUSES_SAFE.forEach((s) => (byStatus[s] = 0));
+    (d.leads || []).forEach((l) => { byStatus[l.status] = (byStatus[l.status] || 0) + 1; });
+    const open = (d.leads || []).filter((l) => l.status !== 'Converted' && l.status !== 'Lost').length;
+    counts.leads = open;
+    counts.leadsTotal = (d.leads || []).length;
+    counts.convertedLeads = byStatus['Converted'] || 0;
+    paintKpis(); updateStatus();
+    leadBoxSlot.replaceChildren(h('section', { class: 'ca-box' },
       h('h2', { class: 'section-title' }, 'Lead pipeline'),
       h('div', { class: 'ca-table-wrap' },
         h('table', { class: 'ca-table' },
           h('thead', {}, h('tr', {}, h('th', {}, 'Status'), h('th', { class: 'num' }, 'Count'))),
-          h('tbody', {}, Object.entries(k.leads.byStatus).map(([s, n]) => h('tr', {},
+          h('tbody', {}, Object.entries(byStatus).map(([s, n]) => h('tr', {},
             h('td', {}, h('span', { class: `pill pill-${STATUS_TONE[s] || 'gray'}` }, s)),
-            h('td', { class: 'num' }, String(n)))))))),
+            h('td', { class: 'num' }, String(n)))))))));
+    recentSlot.replaceChildren(recentLeadsSection(d, goto));
+  }).catch((e) => leadBoxSlot.replaceChildren(h('div', { class: 'notice' }, h('p', {}, `Lead load failed: ${errText(e)}`))));
 
-    // Recent leads (top 5)
-    recentLeadsSection(leads, goto),
+  // --- Walk-in stream summary ---
+  fetchStreamSummary(ctx, 'enquiry').then((d) => {
+    const raw = d.rawSheets?.enquiry;
+    scopeSlot.replaceChildren(scopeBar(d, ctx, root));
+    if (raw) {
+      counts.walkin = raw.kpis?.openFollowups || 0;
+      counts.walkinOverdue = raw.kpis?.overdue || 0;
+    }
+    timings.walkin = d.timings; updateTimings(); paintKpis(); updateStatus();
+    walkinSlot.replaceChildren(streamPipelinePreview(raw, 'Walk-in Enquiry', goto, 'enquiry') || h('div', {}));
+  }).catch((e) => walkinSlot.replaceChildren(h('div', { class: 'notice' }, h('p', {}, `Walk-in load failed: ${errText(e)}`))));
 
-    // Pipeline-at-a-glance for each FMS stream (replaces the old "chase
-    // first" top-3 list — the pipeline board already shows every stage's
-    // count, which is more informative at a glance).
-    streamPipelinePreview(summary.rawSheets?.enquiry, 'Walk-in Enquiry', goto, 'enquiry'),
-    streamPipelinePreview(summary.rawSheets?.nbd, 'NBD', goto, 'nbd'),
+  // --- NBD stream summary ---
+  fetchStreamSummary(ctx, 'nbd').then((d) => {
+    const raw = d.rawSheets?.nbd;
+    if (raw) {
+      counts.nbd = raw.kpis?.openFollowups || 0;
+      counts.nbdOverdue = raw.kpis?.overdue || 0;
+    }
+    timings.nbd = d.timings; updateTimings(); paintKpis(); updateStatus();
+    nbdSlot.replaceChildren(streamPipelinePreview(raw, 'NBD', goto, 'nbd') || h('div', {}));
+  }).catch((e) => nbdSlot.replaceChildren(h('div', { class: 'notice' }, h('p', {}, `NBD load failed: ${errText(e)}`))));
 
-    // Anyone with the CRM page already has the role to inspect (same gate
-    // the backend uses) — read-only, surfaces exactly what the configured
-    // sheets contain.
-    ctx.user && ['Admin', 'Owner', 'Manager', 'CRM'].indexOf(ctx.user.role) > -1
-      ? introspectSection(ctx) : null
-  ].filter(Boolean));
+  // --- MECA stream summary (just for KPI; MECA has no pipeline preview) ---
+  fetchStreamSummary(ctx, 'meca').then((d) => {
+    const raw = d.rawSheets?.meca;
+    if (raw) {
+      counts.mecaTotal = raw.kpis?.total || 0;
+      counts.mecaConverted = raw.kpis?.converted || 0;
+    }
+    timings.meca = d.timings; updateTimings(); paintKpis(); updateStatus();
+  }).catch(() => { /* non-fatal */ });
+}
+
+const LEAD_STATUSES_SAFE = ['New', 'Contacted', 'Qualified', 'Converted', 'Lost'];
+
+function scopeBarPlaceholder(ctx) {
+  // Shown before any backend data arrives. Avoids a pop-in.
+  return h('div', { class: 'crm-scope' }, h('span', { class: 'muted-sm' }, 'Loading…'));
+}
+function skeletonTile(label) {
+  return h('div', { class: 'tile skel' },
+    h('div', { class: 'tile-v' }, '—'),
+    h('div', { class: 'tile-l' }, label));
 }
 
 /**
