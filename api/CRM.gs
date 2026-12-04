@@ -229,91 +229,96 @@ var CRM_STREAM_MATCHERS = {
  *     data. Everyone else sees only their own.
  */
 function actionCrmDashboard_(req) {
-  var user = requireCrm_(req);
+  var t0 = Date.now();
+  var timings = {};
+  var tick = function (label, from) { timings[label] = Date.now() - from; };
+
+  var user = requireCrm_(req); tick('auth', t0);
   var range = parseRange_(req.from, req.to);
   var wantStream = String(req.streamKey || '').trim();
   var summaryOnly = req.mode === 'summary';
+  // "Fast path" = any call that is summary OR per-stream. Those don't need the
+  // portal-wide snapshot, the Registry Feed tab (for streams-map name matching),
+  // the People tab (for stream task co-doer lookup), or the streams map at all.
+  // This is the critical speed fix — those three lookups + the Work snapshot
+  // were running on every CRM load even though nothing on the page uses them.
+  var fastPath = summaryOnly || Boolean(wantStream);
 
-  // SPEED FIX: skip the portal-wide Work snapshot entirely for the
-  // direct-read CRM path. The snapshot reads every FMS sheet across the
-  // portal (Repair Process, Order to Delivery, Purchase to Display, all
-  // checklists, Delegation Sheet — not just CRM ones) and can take 30-60s
-  // on a cold build. CRM's new path doesn't need any of that; it reads
-  // only the three configured CRM spreadsheets directly. The snapshot is
-  // only needed for the legacy "streams" map (FMS systems registered in
-  // the Registry that happen to match "nbd"/"walk-in enquiry"/"meca" by
-  // name). Those are a secondary signal — we skip them entirely in fast
-  // paths and build the snapshot only for a full, no-stream load.
-  var buildSnapshot = !wantStream && !summaryOnly;
   var data = null;
-  if (buildSnapshot) {
+  if (!fastPath) {
+    var t1 = Date.now();
     data = range.historic ? loadHistory_(range)
       : (loadSnapshot_() || buildSnapshotLocked_(60000) || loadSnapshot_());
     if (!data) throw apiError_('busy');
+    tick('snapshot', t1);
   } else {
     data = { bases: {}, items: {}, tasks: [], builtAt: new Date().toISOString() };
   }
   var now = Date.now();
 
-  // Build a system-name -> stream-key map for this run. Matching is
-  // substring/contains, not exact: Registry names like "NBD - Enquiry",
-  // "Walk-In Enquiry Form", "MECA Register" should all match. The matcher
-  // strings themselves are the short-form terms (nbd / meca / walk-in
-  // enquiry) so a name that contains any of them maps to that stream.
-  var groups = loadSystemGroups_();
-  var streamOf = {};
-  Object.keys(groups).forEach(function (sysId) {
-    var name = String(groups[sysId].name || '').trim().toLowerCase();
-    if (!name) return;
-    Object.keys(CRM_STREAM_MATCHERS).forEach(function (streamKey) {
-      var matches = CRM_STREAM_MATCHERS[streamKey].some(function (m) { return name.indexOf(m) > -1; });
-      if (matches) streamOf[sysId] = streamKey;
-    });
-  });
-
-  // People lookup (same canonical-email + name resolution PC.gs uses).
-  var people = loadPeople_(false).filter(function (p) {
-    return p.active && PORTAL_ROLES.indexOf(p.role) > -1 && p.accountType !== 'Alias';
-  });
-  var canonical = {}, nameOf = {};
-  people.forEach(function (p) { p.emails.forEach(function (e) { canonical[e] = p.emails[0]; nameOf[e] = p.name; }); });
-
-  // Walk the snapshot once, bucket into streams.
+  // Build the streams-map (snapshot-matched systems) only on the full, non-
+  // fastPath call. Fast paths get streams: {enquiry:[], nbd:[], meca:[]}.
   var streams = { enquiry: [], nbd: [], meca: [] };
-  data.tasks.forEach(function (t) {
-    if (t.y !== 'FMS') return;
-    var sk = streamOf[t.s];
-    if (!sk) return;
-    if (t.d) return; // only open items
-    var overdue = t.p < now;
-    streams[sk].push({
-      sys: t.s, system: t.n, key: t.k, label: t.l, task: t.t, step: t.i == null ? null : t.i,
-      planned: t.p, status: overdue ? 'overdue' : 'pending',
-      daysOverdue: overdue ? Math.floor((now - t.p) / 86400000) : 0,
-      who: (t.w || []).map(function (e) {
-        var k = canonical[e];
-        return { email: k || e, name: k ? nameOf[e] : e, registered: Boolean(k) };
-      }),
-      url: (data.bases[t.b] || '') + t.u
+  if (!fastPath) {
+    var t2 = Date.now();
+    var groups = loadSystemGroups_();
+    var streamOf = {};
+    Object.keys(groups).forEach(function (sysId) {
+      var name = String(groups[sysId].name || '').trim().toLowerCase();
+      if (!name) return;
+      Object.keys(CRM_STREAM_MATCHERS).forEach(function (streamKey) {
+        var matches = CRM_STREAM_MATCHERS[streamKey].some(function (m) { return name.indexOf(m) > -1; });
+        if (matches) streamOf[sysId] = streamKey;
+      });
     });
-  });
-  Object.keys(streams).forEach(function (k) {
-    streams[k].sort(function (a, b) {
-      if ((a.status === 'overdue') !== (b.status === 'overdue')) return a.status === 'overdue' ? -1 : 1;
-      return a.planned - b.planned;
+    var people = loadPeople_(false).filter(function (p) {
+      return p.active && PORTAL_ROLES.indexOf(p.role) > -1 && p.accountType !== 'Alias';
     });
-  });
+    var canonical = {}, nameOf = {};
+    people.forEach(function (p) { p.emails.forEach(function (e) { canonical[e] = p.emails[0]; nameOf[e] = p.name; }); });
+    data.tasks.forEach(function (t) {
+      if (t.y !== 'FMS') return;
+      var sk = streamOf[t.s];
+      if (!sk) return;
+      if (t.d) return;
+      var overdue = t.p < now;
+      streams[sk].push({
+        sys: t.s, system: t.n, key: t.k, label: t.l, task: t.t, step: t.i == null ? null : t.i,
+        planned: t.p, status: overdue ? 'overdue' : 'pending',
+        daysOverdue: overdue ? Math.floor((now - t.p) / 86400000) : 0,
+        who: (t.w || []).map(function (e) {
+          var k = canonical[e];
+          return { email: k || e, name: k ? nameOf[e] : e, registered: Boolean(k) };
+        }),
+        url: (data.bases[t.b] || '') + t.u
+      });
+    });
+    Object.keys(streams).forEach(function (k) {
+      streams[k].sort(function (a, b) {
+        if ((a.status === 'overdue') !== (b.status === 'overdue')) return a.status === 'overdue' ? -1 : 1;
+        return a.planned - b.planned;
+      });
+    });
+    tick('streamsMap', t2);
+  }
 
-  // Leads KPIs for the same dashboard — same source as getLeads.
-  var allLeads = loadLeads_(false);
-  var leadKpis = { total: allLeads.length, byStatus: {}, open: 0, converted: 0, lost: 0 };
-  LEAD_STATUSES.forEach(function (s) { leadKpis.byStatus[s] = 0; });
-  allLeads.forEach(function (l) {
-    leadKpis.byStatus[l.status] = (leadKpis.byStatus[l.status] || 0) + 1;
-    if (l.status === 'Converted') leadKpis.converted++;
-    else if (l.status === 'Lost') leadKpis.lost++;
-    else leadKpis.open++;
-  });
+  // Leads KPIs — only load when needed. Skip for per-stream fast-path calls
+  // (the stream tabs don't show lead data), include for summary (Overview)
+  // and full loads.
+  var leadKpis = { total: 0, byStatus: {}, open: 0, converted: 0, lost: 0 };
+  if (!wantStream) {
+    var tL = Date.now();
+    var allLeads = loadLeads_(false);
+    leadKpis.total = allLeads.length;
+    LEAD_STATUSES.forEach(function (s) { leadKpis.byStatus[s] = 0; });
+    allLeads.forEach(function (l) {
+      leadKpis.byStatus[l.status] = (leadKpis.byStatus[l.status] || 0) + 1;
+      if (l.status === 'Converted') leadKpis.converted++;
+      else if (l.status === 'Lost') leadKpis.lost++;
+      else leadKpis.open++;
+    });
+    tick('leads', tL);
+  }
 
   // Cross-source KPIs.
   var kpis = {
@@ -334,9 +339,9 @@ function actionCrmDashboard_(req) {
   // Overview snappy even on first paint). wantStream + summaryOnly are
   // declared at the top of the function so the snapshot gate can see them.
   var rawSheets = {};
-  if (!wantStream || wantStream === 'enquiry') rawSheets.enquiry = readFmsStreamSheet_('CRM_WALKIN_ID', 'walkin');
-  if (!wantStream || wantStream === 'nbd')     rawSheets.nbd     = readFmsStreamSheet_('CRM_NBD_ID',    'nbd');
-  if (!wantStream || wantStream === 'meca')    rawSheets.meca    = readMecaStreamSheet_('CRM_MECA_ID');
+  if (!wantStream || wantStream === 'enquiry') { var tE = Date.now(); rawSheets.enquiry = readFmsStreamSheet_('CRM_WALKIN_ID', 'walkin'); tick('readWalkin', tE); }
+  if (!wantStream || wantStream === 'nbd')     { var tN = Date.now(); rawSheets.nbd     = readFmsStreamSheet_('CRM_NBD_ID',    'nbd');    tick('readNbd', tN); }
+  if (!wantStream || wantStream === 'meca')    { var tM = Date.now(); rawSheets.meca    = readMecaStreamSheet_('CRM_MECA_ID');            tick('readMeca', tM); }
 
   // ---- Doer filtering ---------------------------------------------------
   // Non-admin CRM users see only their own pending follow-ups and own
@@ -359,18 +364,19 @@ function actionCrmDashboard_(req) {
     });
   }
 
+  tick('total', t0);
   return {
     ok: true, range: { from: range.fromKey, to: range.toKey }, builtAt: data.builtAt,
     kpis: kpis, streams: streams, rawSheets: rawSheets,
     canShowAll: isCrmAdminRole_(user.role),
     showAll: showAll,
     user: { email: user.email, name: user.name, role: user.role },
-    // Report which stream names were matched in the Registry snapshot (vs
-    // found only via the direct sheet-read path).
-    matched: Object.keys(CRM_STREAM_MATCHERS).reduce(function (acc, k) {
-      acc[k] = streams[k].length > 0 || Object.keys(streamOf).some(function (sysId) { return streamOf[sysId] === k; });
-      return acc;
-    }, {})
+    // Per-phase timings (ms) so the UI can show "loaded in Xs" and tell cold
+    // reads apart from cache hits. Shown to Admin/Owner only in the UI.
+    timings: timings,
+    // matched field removed from fast-path responses (streams-map isn't built
+    // on fast paths; non-fast paths still see matches via streams[k].length).
+    matched: { enquiry: streams.enquiry.length > 0, nbd: streams.nbd.length > 0, meca: streams.meca.length > 0 }
   };
 }
 
@@ -508,6 +514,35 @@ function readFmsStreamSheetUncached_(propName, streamKey) {
   } catch (e) {
     return { configured: true, id: id, streamKey: streamKey, error: String(e && e.message || e) };
   }
+}
+
+/**
+ * Cache warmer. Call once from the Apps Script editor to install a
+ * 5-minute time-based trigger that keeps the three CRM stream caches
+ * warm. Without it, the first Overview/stream hit after a cache expiry
+ * triggers three cold sheet-opens which can take several seconds. With
+ * it, the trigger does those reads in the background every 5 minutes, so
+ * users always land on a warm cache. Safe to re-run: clears any existing
+ * trigger for the same function before creating a new one.
+ */
+function setupCrmCacheWarmer() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'warmCrmCaches_') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('warmCrmCaches_').timeBased().everyMinutes(5).create();
+  Logger.log('CRM cache warmer installed (runs every 5 minutes).');
+  warmCrmCaches_(); // warm immediately
+}
+
+/** Called by the time-based trigger. Forces a fresh read of each stream
+ *  and lets the CacheService layer store it for the next 3 minutes. */
+function warmCrmCaches_() {
+  var cache = CacheService.getScriptCache();
+  cache.removeAll(['crmfms_walkin_v3', 'crmfms_nbd_v3', 'crmmeca_v3']);
+  try { readFmsStreamSheet_('CRM_WALKIN_ID', 'walkin'); } catch (e) { Logger.log('warm walkin: ' + e); }
+  try { readFmsStreamSheet_('CRM_NBD_ID',    'nbd');    } catch (e) { Logger.log('warm nbd: ' + e); }
+  try { readMecaStreamSheet_('CRM_MECA_ID');            } catch (e) { Logger.log('warm meca: ' + e); }
+  Logger.log('CRM caches warmed');
 }
 
 /** MECA is a bare visit log (Form responses 1 only), no workflow. */
