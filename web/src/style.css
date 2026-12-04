@@ -771,6 +771,35 @@ table.scores td.sc { text-align: center; min-width: 70px; }
 /* Scope bar (My work / Everyone) */
 .crm-scope { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #fafbfc; border: 1px solid #ececf0; border-radius: 6px; margin-bottom: 10px; }
 
+/* Scrollable table container with sticky header — keeps long tables bounded */
+.crm-scroll { max-height: 480px; overflow: auto; border: 1px solid #ececf0; border-radius: 6px; background: #fff; }
+.crm-sticky thead { position: sticky; top: 0; background: #fafafb; z-index: 1; box-shadow: 0 1px 0 #ececf0; }
+.crm-sticky th { padding: 8px 10px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted, #666); text-align: left; white-space: nowrap; }
+.crm-sticky td { padding: 7px 10px; font-size: 13px; border-top: 1px solid #f1f1f4; vertical-align: top; }
+.crm-sticky tbody tr:hover { background: #fafbfc; }
+.crm-sticky td.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; white-space: nowrap; color: var(--muted, #555); }
+.crm-sticky .crm-actions { white-space: nowrap; }
+.crm-sticky .crm-actions > * { margin-right: 4px; }
+.crm-row-red td:first-child    { box-shadow: inset 3px 0 0 var(--red); }
+.crm-row-amber td:first-child  { box-shadow: inset 3px 0 0 var(--amber, #c87a00); }
+.crm-row-gray td:first-child   { box-shadow: inset 3px 0 0 #d0d4da; }
+.crm-step { font-weight: 600; color: var(--navy, #1f3557); }
+
+/* Filter grid above the compact lists */
+.crm-filter-grid { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); align-items: center; }
+.crm-head-row { align-items: baseline; }
+
+/* Kanban board for pending follow-ups */
+.crm-kanban { display: flex; gap: 10px; overflow-x: auto; padding: 4px; }
+.crm-kanban-col { min-width: 240px; max-width: 280px; background: #fafbfc; border: 1px solid #ececf0; border-radius: 6px; padding: 8px; flex: 0 0 auto; }
+.crm-kanban-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #ececf0; }
+.crm-kanban-body { display: flex; flex-direction: column; gap: 6px; max-height: 480px; overflow-y: auto; padding-right: 2px; }
+.crm-kanban-card { padding: 8px; background: #fff; border: 1px solid #eef0f3; border-radius: 4px; }
+.crm-kanban-card.crm-row-red   { border-left: 3px solid var(--red); }
+.crm-kanban-card.crm-row-amber { border-left: 3px solid var(--amber, #c87a00); }
+.crm-kanban-card.crm-row-gray  { border-left: 3px solid #d0d4da; }
+.crm-kanban-customer { font-weight: 600; font-size: 13px; color: var(--navy, #1f3557); }
+
 /* ---------- Tickets (Phase 3B/3C) ---------- */
 .top-tix { position: relative; }
 .tix-badge { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--red); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }

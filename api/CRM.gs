@@ -231,9 +231,28 @@ var CRM_STREAM_MATCHERS = {
 function actionCrmDashboard_(req) {
   var user = requireCrm_(req);
   var range = parseRange_(req.from, req.to);
-  var data = range.historic ? loadHistory_(range)
-    : (loadSnapshot_() || buildSnapshotLocked_(60000) || loadSnapshot_());
-  if (!data) throw apiError_('busy');
+  var wantStream = String(req.streamKey || '').trim();
+  var summaryOnly = req.mode === 'summary';
+
+  // SPEED FIX: skip the portal-wide Work snapshot entirely for the
+  // direct-read CRM path. The snapshot reads every FMS sheet across the
+  // portal (Repair Process, Order to Delivery, Purchase to Display, all
+  // checklists, Delegation Sheet — not just CRM ones) and can take 30-60s
+  // on a cold build. CRM's new path doesn't need any of that; it reads
+  // only the three configured CRM spreadsheets directly. The snapshot is
+  // only needed for the legacy "streams" map (FMS systems registered in
+  // the Registry that happen to match "nbd"/"walk-in enquiry"/"meca" by
+  // name). Those are a secondary signal — we skip them entirely in fast
+  // paths and build the snapshot only for a full, no-stream load.
+  var buildSnapshot = !wantStream && !summaryOnly;
+  var data = null;
+  if (buildSnapshot) {
+    data = range.historic ? loadHistory_(range)
+      : (loadSnapshot_() || buildSnapshotLocked_(60000) || loadSnapshot_());
+    if (!data) throw apiError_('busy');
+  } else {
+    data = { bases: {}, items: {}, tasks: [], builtAt: new Date().toISOString() };
+  }
   var now = Date.now();
 
   // Build a system-name -> stream-key map for this run. Matching is
@@ -312,9 +331,8 @@ function actionCrmDashboard_(req) {
   // reload. If req.streamKey is set we only load THAT stream's data (saves
   // opening the other two spreadsheets). If req.mode === 'summary' we
   // return just the counts per stream and skip the big arrays (makes
-  // Overview snappy even on first paint).
-  var wantStream = String(req.streamKey || '').trim();
-  var summaryOnly = req.mode === 'summary';
+  // Overview snappy even on first paint). wantStream + summaryOnly are
+  // declared at the top of the function so the snapshot gate can see them.
   var rawSheets = {};
   if (!wantStream || wantStream === 'enquiry') rawSheets.enquiry = readFmsStreamSheet_('CRM_WALKIN_ID', 'walkin');
   if (!wantStream || wantStream === 'nbd')     rawSheets.nbd     = readFmsStreamSheet_('CRM_NBD_ID',    'nbd');

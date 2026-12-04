@@ -407,50 +407,118 @@ function pendingSection(pending, byDoer, label) {
       h('h2', { class: 'section-title' }, 'Pending follow-ups'),
       h('p', { class: 'empty' }, 'Nothing pending — every enquiry is up to date on its current step.'));
   }
-  // Group by doer
-  const byDoerMap = {};
-  pending.forEach((p) => {
-    const key = p.doerName || 'Unassigned';
-    (byDoerMap[key] = byDoerMap[key] || { name: key, items: [] }).items.push(p);
-  });
-  const groups = Object.values(byDoerMap).sort((a, b) => b.items.length - a.items.length);
+  // Doer filter + view-mode toggle local to this section.
+  const uiState = { doer: '', mode: 'table', openRow: null };
+  const doers = [...new Set(pending.map((p) => p.doerName || 'Unassigned'))].sort();
+  const steps = [...new Set(pending.map((p) => p.step).filter(Boolean))].sort();
+  const uiState2 = { step: '', q: '' };
 
+  const doerSel = h('select', { 'aria-label': 'Filter by doer', onchange: (e) => { uiState.doer = e.target.value; redraw(); } },
+    h('option', { value: '' }, `All doers (${doers.length})`),
+    doers.map((d) => h('option', { value: d }, `${d} (${pending.filter((p) => (p.doerName || 'Unassigned') === d).length})`)));
+  const stepSel = h('select', { 'aria-label': 'Filter by step', onchange: (e) => { uiState2.step = e.target.value; redraw(); } },
+    h('option', { value: '' }, 'All steps'), steps.map((s) => h('option', { value: s }, s)));
+  const search = h('input', { class: 'search', type: 'search', placeholder: 'Search customer / phone / product…',
+    'aria-label': 'Search pending', oninput: (e) => { uiState2.q = e.target.value.trim().toLowerCase(); redraw(); } });
+  const modeTable = h('button', { type: 'button', class: `chip${uiState.mode === 'table' ? ' on' : ''}`,
+    onclick: () => { uiState.mode = 'table'; redraw(); } }, '☰ Table');
+  const modeKanban = h('button', { type: 'button', class: `chip${uiState.mode === 'kanban' ? ' on' : ''}`,
+    onclick: () => { uiState.mode = 'kanban'; redraw(); } }, '▦ Board');
+
+  const bodyEl = h('div', {});
+  const headerEl = h('div', { class: 'ca-row crm-head-row' },
+    h('h2', { class: 'section-title' }, 'Pending follow-ups'),
+    h('span', { class: 'pill pill-amber' }, `${pending.length} total`),
+    pending.filter((p) => p.overdue).length
+      ? h('span', { class: 'pill pill-red' }, `${pending.filter((p) => p.overdue).length} overdue`) : null);
+
+  function filtered() {
+    return pending.filter((p) =>
+      (!uiState.doer || (p.doerName || 'Unassigned') === uiState.doer) &&
+      (!uiState2.step || p.step === uiState2.step) &&
+      (!uiState2.q || (`${customerFromKey(p.key).name} ${customerFromKey(p.key).phone} ${customerFromKey(p.key).product} ${p.step}`.toLowerCase().includes(uiState2.q))));
+  }
+
+  function redraw() {
+    const list = filtered();
+    bodyEl.replaceChildren(
+      h('p', { class: 'muted-sm' }, `Showing ${list.length} of ${pending.length}`),
+      uiState.mode === 'kanban' ? pendingKanban(list) : pendingTable(list, uiState));
+  }
+
+  redraw();
   return h('section', { class: 'ca-box' },
-    h('div', { class: 'ca-row' },
-      h('h2', { class: 'section-title' }, 'Pending follow-ups'),
-      h('span', { class: 'pill pill-amber' }, `${pending.length} total`),
-      pending.filter((p) => p.overdue).length
-        ? h('span', { class: 'pill pill-red' }, `${pending.filter((p) => p.overdue).length} overdue`) : null),
-    h('p', { class: 'muted-sm' }, 'The ready-made queue from DB_Format. Oldest overdue items first.'),
-    h('div', { class: 'pc-bucket-body' }, groups.map((g) => h('div', { class: 'pc-person' },
-      h('div', { class: 'pc-person-head' },
-        h('b', {}, g.name), h('span', { class: 'muted-sm' }, `${g.items.length} item${g.items.length === 1 ? '' : 's'}`)),
-      h('ul', { class: 'ca-task-list' }, g.items.map((p) => pendingRow(p, g.name)))))));
+    headerEl,
+    h('p', { class: 'muted-sm' }, 'Ready-made follow-up queue from DB_Format. Switch between table and board view.'),
+    h('div', { class: 'ca-grid crm-filter-grid' }, doerSel, stepSel, search, h('div', { class: 'chip-row' }, modeTable, modeKanban)),
+    bodyEl);
 }
 
-function pendingRow(p, doerName) {
-  const customer = customerFromKey(p.key);
-  const tone = p.overdue ? (p.daysOverdue >= 7 ? 'red' : 'amber') : '';
+/* ---- Pending: compact TABLE view (scrollable, sticky header) ---- */
+function pendingTable(list, uiState) {
+  if (!list.length) return h('p', { class: 'empty' }, 'Nothing matches the filter.');
+  return h('div', { class: 'crm-scroll' },
+    h('table', { class: 'ca-table crm-sticky' },
+      h('thead', {}, h('tr', {},
+        h('th', {}, 'Customer'),
+        h('th', {}, 'Phone'),
+        h('th', {}, 'Product'),
+        h('th', {}, 'Step'),
+        h('th', {}, 'Doer'),
+        h('th', {}, 'Due'),
+        h('th', {}, 'Status'),
+        h('th', {}, 'Actions'))),
+      h('tbody', {}, list.map((p) => pendingTableRow(p)))));
+}
+
+function pendingTableRow(p) {
+  const c = customerFromKey(p.key);
+  const tone = p.overdue ? (p.daysOverdue >= 7 ? 'red' : 'amber') : 'gray';
   const ageText = p.overdue
-    ? (p.daysOverdue === 0 ? 'overdue today' : `${p.daysOverdue} day${p.daysOverdue === 1 ? '' : 's'} overdue`)
-    : `due ${fmtDate(p.planned)}`;
+    ? (p.daysOverdue === 0 ? 'overdue today' : `${p.daysOverdue}d overdue`)
+    : fmtDate(p.planned);
   const link = safeUrl(p.link);
-  return h('li', { class: `ca-task ${tone ? `ca-task-${tone}` : ''}` },
-    h('div', { class: 'ca-task-main' },
-      h('span', { class: 'ca-task-text' }, p.step),
-      link ? h('a', { class: 'ca-task-open', href: link, target: '_blank', rel: 'noopener', title: 'Open follow-up form' }, '↗') : null),
-    h('div', { class: 'ca-task-subject' },
-      h('b', {}, customer.name || '—'),
-      customer.phone ? h('span', { class: 'muted-sm' }, ` · ${customer.phone}`) : null,
-      customer.product ? h('span', { class: 'pill pill-gray' }, customer.product) : null),
-    p.how ? h('div', { class: 'ca-task-details' },
-      h('span', { class: 'ca-task-detail' }, h('span', { class: 'ca-task-detail-k' }, 'How:'),
-        h('span', { class: 'ca-task-detail-v' }, ` ${p.how}`))) : null,
-    h('div', { class: 'ca-task-meta' },
-      h('span', { class: `pill pill-${tone || 'amber'}` }, ageText),
-      link ? h('a', { href: link, target: '_blank', rel: 'noopener', class: 'ca-copy' }, '✎ Open form') : null,
+  return h('tr', { class: `crm-row-${tone}` },
+    h('td', {}, c.name || '—'),
+    h('td', { class: 'mono' }, c.phone || '—'),
+    h('td', {}, c.product || '—'),
+    h('td', {}, h('span', { class: 'crm-step', title: p.how || '' }, p.step)),
+    h('td', {}, p.doerName || 'Unassigned'),
+    h('td', {}, ageText),
+    h('td', {}, h('span', { class: `pill pill-${tone}` }, p.overdue ? '⚠' : 'OK')),
+    h('td', { class: 'crm-actions' },
+      link ? h('a', { href: link, target: '_blank', rel: 'noopener', class: 'ca-copy', title: 'Open the follow-up form' }, 'Form') : null,
       h('button', { type: 'button', class: 'ca-copy', title: 'Copy follow-up message',
-        onclick: (ev) => copyCrmFollowup(ev, p, customer, doerName) }, '✎ Copy follow-up')));
+        onclick: (ev) => copyCrmFollowup(ev, p, c, p.doerName) }, 'Copy')));
+}
+
+/* ---- Pending: KANBAN view (board grouped by step) ---- */
+function pendingKanban(list) {
+  if (!list.length) return h('p', { class: 'empty' }, 'Nothing matches the filter.');
+  const bySt = {};
+  list.forEach((p) => { (bySt[p.step] = bySt[p.step] || []).push(p); });
+  const cols = Object.keys(bySt).sort();
+  return h('div', { class: 'crm-kanban' }, cols.map((step) => h('div', { class: 'crm-kanban-col' },
+    h('div', { class: 'crm-kanban-head' },
+      h('b', {}, step),
+      h('span', { class: 'pill pill-gray' }, String(bySt[step].length))),
+    h('div', { class: 'crm-kanban-body' }, bySt[step].map((p) => {
+      const c = customerFromKey(p.key);
+      const tone = p.overdue ? (p.daysOverdue >= 7 ? 'red' : 'amber') : 'gray';
+      const link = safeUrl(p.link);
+      return h('div', { class: `crm-kanban-card crm-row-${tone}` },
+        h('div', { class: 'crm-kanban-customer' }, c.name || '—'),
+        h('div', { class: 'muted-sm' }, `${c.phone || '—'}${c.product ? ` · ${c.product}` : ''}`),
+        h('div', { class: 'ca-task-meta' },
+          h('span', { class: `pill pill-${tone}` }, p.overdue
+            ? (p.daysOverdue === 0 ? 'today' : `${p.daysOverdue}d overdue`)
+            : fmtDate(p.planned)),
+          h('span', { class: 'muted-sm' }, p.doerName || 'Unassigned')),
+        h('div', { class: 'ca-task-meta' },
+          link ? h('a', { href: link, target: '_blank', rel: 'noopener', class: 'ca-copy' }, 'Form') : null,
+          h('button', { type: 'button', class: 'ca-copy',
+            onclick: (ev) => copyCrmFollowup(ev, p, c, p.doerName) }, 'Copy')));
+    })))));
 }
 
 /** "First Last-9876543210-Mangalsutra" -> {name, phone, product} */
@@ -495,11 +563,13 @@ function recordsSection(records, label, key) {
       (!filterState.product || r.enquiryFor === filterState.product) &&
       (!filterState.customerType || r.customerType === filterState.customerType) &&
       (!filterState.q || `${r.name} ${r.mobile} ${r.enquiryFor} ${r.handledBy} ${r.comment}`.toLowerCase().includes(filterState.q)));
-    const rows = shown.slice(0, 100);  // UI cap; full count shown separately
+    const rows = shown.slice(0, 200);  // UI cap; scroll container handles the height
     body.replaceChildren(
-      h('p', { class: 'muted-sm' }, `Showing ${rows.length} of ${shown.length} (of ${records.length} total)`),
-      h('div', { class: 'ca-table-wrap' },
-        h('table', { class: 'ca-table' },
+      h('p', { class: 'muted-sm' }, `Showing ${rows.length} of ${shown.length} (of ${records.length} total) — scroll inside the table to see more`),
+      // Fixed-height scroll container with sticky header so the table doesn't blow
+      // up the page. The table stays compact; row content doesn't wrap.
+      h('div', { class: 'crm-scroll' },
+        h('table', { class: 'ca-table crm-sticky' },
           h('thead', {}, h('tr', {},
             h('th', {}, 'Date'),
             h('th', {}, 'Customer'),
@@ -511,9 +581,9 @@ function recordsSection(records, label, key) {
             h('th', {}, 'Handled'),
             h('th', {}, key === 'walkin' ? 'Assigned' : 'Priority'))),
           h('tbody', {}, rows.map((r) => h('tr', {},
-            h('td', {}, fmtDate(r.at)),
+            h('td', {}, fmtDateOnly(r.at)),
             h('td', {}, r.name),
-            h('td', {}, r.mobile),
+            h('td', { class: 'mono' }, r.mobile),
             h('td', {}, r.enquiryFor),
             h('td', {}, r.purity),
             h('td', {}, fmtDateOnly(r.dateColumn)),
@@ -585,11 +655,12 @@ function spBreakdown(title, rows) {
 }
 
 function recentVisitsSection(visits) {
-  const shown = visits.slice(0, 50);
+  const shown = visits.slice(0, 100);
   return h('section', { class: 'ca-box' },
     h('h2', { class: 'section-title' }, 'Recent visits'),
-    h('div', { class: 'ca-table-wrap' },
-      h('table', { class: 'ca-table' },
+    h('p', { class: 'muted-sm' }, `Showing ${shown.length} of ${visits.length}`),
+    h('div', { class: 'crm-scroll' },
+      h('table', { class: 'ca-table crm-sticky' },
         h('thead', {}, h('tr', {},
           h('th', {}, 'Date'), h('th', {}, 'Customer'), h('th', {}, 'Phone'),
           h('th', {}, 'Salesperson'), h('th', {}, 'Article'), h('th', {}, 'Purity'),
