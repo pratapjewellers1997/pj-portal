@@ -509,6 +509,12 @@ function readFmsStreamSheetUncached_(propName, streamKey) {
     var pending = readDbFormatPending_(ss);
     var kpis    = computeFmsKpis_(ss, form, pending, streamKey);
     var pipe    = buildFmsPipeline_(form, pending, streamKey);
+    // Phase C shadow mode: for NBD only, run the generic reader in parallel
+    // and log counts to Portal Health. Wrapped in try/catch — never affects
+    // the real return value. See api/Shadow.gs for the comparison logic.
+    if (streamKey === 'nbd') {
+      try { shadowCompareNbd_(id, form, pending); } catch (e) { /* non-fatal */ }
+    }
     return {
       configured: true, id: id, name: ss.getName(), streamKey: streamKey,
       form: form, pending: pending, kpis: kpis, pipeline: pipe
